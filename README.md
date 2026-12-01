@@ -34,7 +34,7 @@ SonoBar requires **macOS 14 or later**. The app shipped from GitHub Actions is a
 
 ## Install
 
-1. Download **SonoBar-macos.zip** from the latest successful [GitHub Actions](https://github.com/Repo23s/SonoBar/actions) run, or from [Releases](https://github.com/Repo23s/SonoBar/releases) when one is published.
+1. Download **[SonoBar-macos.zip](https://github.com/Repo23s/SonoBar/releases/download/v1.0.0/SonoBar-macos.zip)** from the [v1.0.0 release](https://github.com/Repo23s/SonoBar/releases/tag/v1.0.0).
 2. Unzip it and move **SonoBar.app** to `/Applications`.
 3. The app is ad-hoc signed, so macOS blocks the first launch until you approve it. Right-click SonoBar, choose **Open**, then **Open** again. Or clear the quarantine flag:
 
