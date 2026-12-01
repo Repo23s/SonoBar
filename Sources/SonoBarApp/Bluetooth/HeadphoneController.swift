@@ -1,0 +1,474 @@
+import AppKit
+import CoreBluetooth
+import Foundation
+import IOBluetooth
+import Observation
+
+/// Menu-bar model and the RFCOMM control link.
+///
+/// The socket sequence follows Budsy (MIT, Vedat Kılıç): CoreBluetooth is
+/// created first so macOS can show the Bluetooth prompt, SDP is read from the
+/// full record list (UUID-filtered queries fail silently since Ventura), and
+/// the RFCOMM channel is confirmed with `isOpen` because the async open status
+/// is not reliable. The bytes on that channel are Sony's, via `ControlSession`.
+@Observable
+@MainActor
+final class HeadphoneController: NSObject {
+    var isConnected = false
+    var isConnecting = false
+    var status = HeadphoneState()
+    var model: HeadphoneModel?
+    var deviceName: String?
+    var connectionError: String?
+    var bluetoothReady = false
+    var autoConnectEnabled = true
+    var page: PanelPage = .quick
+    var logLines: [String] = []
+    var demo = false
+
+    var onAutoConnected: (() -> Void)?
+
+    @ObservationIgnored private var session: ControlSession?
+    @ObservationIgnored private var rfcommChannel: IOBluetoothRFCOMMChannel?
+    @ObservationIgnored private var connectedDevice: IOBluetoothDevice?
+    @ObservationIgnored private var central: CBCentralManager?
+    @ObservationIgnored private var connectNotification: IOBluetoothUserNotification?
+    @ObservationIgnored private var nudgeTimer: Timer?
+    @ObservationIgnored private var resendCount = 0
+    @ObservationIgnored private var connectGeneration = 0
+    @ObservationIgnored private var lastAutoAttempt = Date.distantPast
+    @ObservationIgnored private var silentConnect = false
+    @ObservationIgnored private let autoConnectCooldown: TimeInterval = 15
+
+    func start() {
+        autoConnectEnabled = UserDefaults.standard.object(forKey: "autoConnect") as? Bool ?? true
+        central = CBCentralManager(delegate: self, queue: nil)
+        nudgeTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.nudge() }
+        }
+    }
+
+    func setAutoConnect(_ enabled: Bool) {
+        autoConnectEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "autoConnect")
+        if enabled { pollAutoConnect() }
+    }
+
+    func connectToPaired() {
+        guard !demo else { return }
+        guard bluetoothReady else {
+            connectionError = "Bluetooth isn’t ready yet. Allow SonoBar under System Settings → Privacy & Security → Bluetooth."
+            return
+        }
+        guard let match = preferredDevice() else {
+            connectionError = "Pair the headphones in System Settings → Bluetooth first. SonoBar uses the audio connection macOS already has."
+            return
+        }
+        connect(device: match.0, model: match.1, silent: false)
+    }
+
+    func disconnect() {
+        connectGeneration &+= 1
+        rfcommChannel?.close()
+        rfcommChannel = nil
+        if !demo { connectedDevice?.closeConnection() }
+        connectedDevice = nil
+        session = nil
+        isConnected = false
+        isConnecting = false
+        demo = false
+        model = nil
+        deviceName = nil
+        status = HeadphoneState()
+        page = .quick
+        log("disconnected")
+    }
+
+    func pollAutoConnect() {
+        guard autoConnectEnabled, bluetoothReady, !demo, !isConnected, !isConnecting else { return }
+        guard Date().timeIntervalSince(lastAutoAttempt) >= autoConnectCooldown else { return }
+        guard let match = preferredDevice() else { return }
+        lastAutoAttempt = Date()
+        connect(device: match.0, model: match.1, silent: true)
+    }
+
+    func prepareForSleep() {
+        guard !demo else { return }
+        log("sleep: closing control channel")
+        connectGeneration &+= 1
+        rfcommChannel?.close()
+        rfcommChannel = nil
+        session = nil
+        isConnected = false
+        isConnecting = false
+    }
+
+    func resumeAfterWake() {
+        guard !demo else { return }
+        lastAutoAttempt = Date().addingTimeInterval(5 - autoConnectCooldown)
+    }
+
+    func enterDemo(_ model: HeadphoneModel) {
+        disconnect()
+        demo = true
+        self.model = model
+        deviceName = model.displayName
+        let session = ControlSession(model: model)
+        self.session = session
+        let generation: [UInt8] = model.generation == .v1
+            ? [0x01, 0x00, 0x70, 0x00]
+            : [0x01, 0x00, 0x03, 0x00, 0x20, 0x16, 0x00, 0x00]
+        push(generation, to: session)
+        if model.isEarbud {
+            push([0x23, 0x01, 0x4E, 0x00, 0x46, 0x01], to: session)
+            push([0x23, 0x02, 0x64, 0x00], to: session)
+        } else {
+            push([model.generation == .v1 ? 0x11 : 0x23, 0x00, 0x4C, 0x00], to: session)
+        }
+        if model.generation == .v1 {
+            push([0x67, 0x02, 0x01, 0x02, 0x02, 0x01, 0x00, 0x0A], to: session)
+            push([0x57, 0x01, 0x16, 0x00], to: session)
+            push([0xE7, 0x02, 0x00, 0x01], to: session)
+            push([0xF7, 0x05, 0x00, 0x00], to: session)
+            push([0xF7, 0x04, 0x01, 0x11, 0x00], to: session)
+        } else {
+            push([0x67, 0x17, 0x01, 0x01, 0x00, 0x00, 0x14], to: session)
+            if model.supportsAutoAmbient {
+                push([0x69, 0x19, 0x01, 0x01, 0x00, 0x00, 0x14, 0x01, 0x00], to: session)
+            }
+            let preset: UInt8 = model == .wh1000xm6 ? 0x30 : 0x10
+            push([0x57, 0x00, preset, 0x00], to: session)
+            push([0xE7, 0x01, 0x01], to: session)
+            push([0xF7, 0x0C, 0x01, 0x01], to: session)
+            push([0x27, 0x05, 0x11, 0x00], to: session)
+        }
+        push([0x05, 0x02, 0x05] + Array("2.0.0".utf8), to: session)
+        isConnected = true
+        refresh()
+        log("demo: \(model.displayName)")
+    }
+
+    func setNoise(_ mode: NoiseMode) {
+        var noise = status.noise ?? NoiseState(mode: mode, ambientLevel: 10, focusOnVoice: false)
+        noise.mode = mode
+        send(.noise(noise))
+    }
+
+    func setAmbientLevel(_ level: Int) {
+        var noise = status.noise ?? NoiseState(mode: .ambient, ambientLevel: level, focusOnVoice: false)
+        noise.mode = .ambient
+        noise.ambientLevel = level
+        send(.noise(noise))
+    }
+
+    func setFocusOnVoice(_ enabled: Bool) {
+        var noise = status.noise ?? NoiseState(mode: .ambient, ambientLevel: 10, focusOnVoice: enabled)
+        noise.focusOnVoice = enabled
+        send(.noise(noise))
+    }
+
+    func setAutoAmbient(_ enabled: Bool) {
+        send(.autoAmbient(enabled))
+    }
+
+    func setEqualizer(_ preset: EqualizerPreset) {
+        send(.equalizer(preset, bands: status.equalizer?.bands ?? []))
+    }
+
+    func setBands(_ bands: [Int]) {
+        send(.equalizer(.custom, bands: bands))
+    }
+
+    func setDSEE(_ enabled: Bool) { send(.dsee(enabled)) }
+    func setSpeakToChat(_ enabled: Bool) { send(.speakToChat(enabled)) }
+    func setAutoPowerOff(_ mode: AutoPowerOff) { send(.autoPowerOff(mode)) }
+
+    func copyDiagnostics() {
+        let text = ([
+            "SonoBar \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0")",
+            "Model: \(model?.displayName ?? "none")",
+            "Device: \(deviceName ?? "none")",
+            "Protocol: \(status.generation?.rawValue ?? "unknown")",
+            "Connected: \(isConnected)",
+        ] + logLines).joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func send(_ request: HostRequest) {
+        guard let session, isConnected else { return }
+        session.enqueue(request)
+        refresh()
+        flush()
+    }
+
+    private func push(_ payload: [UInt8], to session: ControlSession) {
+        let frame = Frame(dataType: Frame.DataType.command, sequence: 0, payload: payload).encoded()
+        _ = session.receive(frame)
+    }
+
+    private func refresh() {
+        if let session { status = session.state }
+    }
+
+    private func connect(device: IOBluetoothDevice, model: HeadphoneModel, silent: Bool) {
+        guard !isConnecting, !isConnected else { return }
+        isConnecting = true
+        silentConnect = silent
+        if !silent { connectionError = nil }
+        self.model = model
+        deviceName = device.name ?? model.displayName
+        connectGeneration &+= 1
+        let generation = connectGeneration
+        let uuids = model.serviceUUIDCandidates
+        log("connecting to \(deviceName ?? model.displayName) via \(model.serviceUUID)")
+        Thread.detachNewThread { [weak self] in
+            let resolved = Self.resolveChannel(device: device, uuidStrings: uuids)
+            Task { @MainActor in
+                guard let self, self.connectGeneration == generation else { return }
+                guard let channelID = resolved else {
+                    self.failConnect("Couldn’t find the Sony control channel. The headphones need to be paired and connected for audio.")
+                    return
+                }
+                self.openChannel(device: device, channelID: channelID, generation: generation)
+            }
+        }
+    }
+
+    private func openChannel(device: IOBluetoothDevice, channelID: BluetoothRFCOMMChannelID, generation: Int) {
+        var channel: IOBluetoothRFCOMMChannel?
+        _ = device.openRFCOMMChannelAsync(&channel, withChannelID: channelID, delegate: self)
+        rfcommChannel = channel
+        connectedDevice = device
+        Task { @MainActor in
+            for _ in 0..<80 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard self.connectGeneration == generation else { return }
+                if self.isConnected { return }
+                if self.rfcommChannel?.isOpen() == true {
+                    self.markConnected()
+                    return
+                }
+            }
+            guard self.connectGeneration == generation, self.isConnecting else { return }
+            self.failConnect("The control channel did not open. Audio can still play; try again in a few seconds.")
+        }
+    }
+
+    private func markConnected() {
+        guard !isConnected else { return }
+        isConnecting = false
+        isConnected = true
+        connectionError = nil
+        resendCount = 0
+        let active = model ?? .wh1000xm5
+        let session = ControlSession(model: active)
+        self.session = session
+        session.start()
+        log("control channel open, \(active.displayName), \(active.generation.rawValue)")
+        flush()
+        if silentConnect {
+            silentConnect = false
+            onAutoConnected?()
+        }
+    }
+
+    private func failConnect(_ message: String) {
+        isConnecting = false
+        rfcommChannel?.close()
+        rfcommChannel = nil
+        let silent = silentConnect
+        silentConnect = false
+        if !silent { connectionError = message }
+        log(message)
+    }
+
+    private func flush() {
+        guard let session, let channel = rfcommChannel, channel.isOpen() else { return }
+        guard let frame = session.takeOutgoing() else { return }
+        write(frame, to: channel)
+        resendCount = 0
+    }
+
+    private func nudge() {
+        guard isConnected, !demo, session?.isWaitingForAck == true else {
+            resendCount = 0
+            return
+        }
+        resendCount += 1
+        guard resendCount <= 3, let frame = session?.resendInFlight(), let channel = rfcommChannel else { return }
+        log("resending unanswered command (\(resendCount))")
+        write(frame, to: channel)
+    }
+
+    private func write(_ bytes: [UInt8], to channel: IOBluetoothRFCOMMChannel) {
+        guard !bytes.isEmpty else { return }
+        let limit = max(1, Int(channel.getMTU()))
+        var mutable = bytes
+        mutable.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            var offset = 0
+            while offset < mutable.count {
+                let size = min(limit, mutable.count - offset)
+                channel.writeSync(base.advanced(by: offset), length: UInt16(size))
+                offset += size
+            }
+        }
+    }
+
+    private func preferredDevice() -> (IOBluetoothDevice, HeadphoneModel)? {
+        guard let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] else { return nil }
+        let matches = paired.compactMap { device -> (IOBluetoothDevice, HeadphoneModel)? in
+            guard let model = HeadphoneModel.detect(name: device.name ?? "") else { return nil }
+            return (device, model)
+        }
+        return matches.first { $0.0.isConnected() } ?? matches.first
+    }
+
+    private func log(_ line: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        logLines.append("\(stamp)  \(line)")
+        if logLines.count > 80 { logLines.removeFirst(logLines.count - 80) }
+    }
+
+    /// Runs off the main thread. `openConnection` can block, and the service
+    /// record often shows up a few seconds after the audio link.
+    private nonisolated static func resolveChannel(
+        device: IOBluetoothDevice,
+        uuidStrings: [String]
+    ) -> BluetoothRFCOMMChannelID? {
+        if !device.isConnected() {
+            _ = device.openConnection()
+        }
+        let uuids: [(String, IOBluetoothSDPUUID)] = uuidStrings.map { string in
+            let bytes = uuidBytes(string)
+            return (string, IOBluetoothSDPUUID(bytes: bytes, length: bytes.count))
+        }
+        if let found = channelID(on: device, uuids: uuids) { return found }
+        _ = device.performSDPQuery(nil)
+        for _ in 0..<40 {
+            Thread.sleep(forTimeInterval: 0.2)
+            if let found = channelID(on: device, uuids: uuids) { return found }
+        }
+        return nil
+    }
+
+    private nonisolated static func channelID(
+        on device: IOBluetoothDevice,
+        uuids: [(String, IOBluetoothSDPUUID)]
+    ) -> BluetoothRFCOMMChannelID? {
+        for (_, uuid) in uuids {
+            guard let record = device.getServiceRecord(for: uuid) else { continue }
+            var channel: BluetoothRFCOMMChannelID = 0
+            if record.getRFCOMMChannelID(&channel) == kIOReturnSuccess {
+                return channel
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func uuidBytes(_ uuid: String) -> [UInt8] {
+        var bytes: [UInt8] = []
+        let hex = uuid.replacingOccurrences(of: "-", with: "")
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            if let byte = UInt8(hex[index..<next], radix: 16) { bytes.append(byte) }
+            index = next
+        }
+        return bytes
+    }
+
+    @objc nonisolated func deviceDidConnect(
+        _ notification: IOBluetoothUserNotification?,
+        device: IOBluetoothDevice?
+    ) {
+        let name = device?.name ?? ""
+        Task { @MainActor in
+            guard HeadphoneModel.detect(name: name) != nil else { return }
+            self.lastAutoAttempt = .distantPast
+            self.pollAutoConnect()
+        }
+    }
+}
+
+extension HeadphoneController: CBCentralManagerDelegate {
+    nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        let state = central.state
+        Task { @MainActor in
+            switch state {
+            case .poweredOn:
+                self.bluetoothReady = true
+                self.connectionError = nil
+                if self.connectNotification == nil {
+                    self.connectNotification = IOBluetoothDevice.register(
+                        forConnectNotifications: self,
+                        selector: #selector(self.deviceDidConnect(_:device:))
+                    )
+                }
+                self.pollAutoConnect()
+            case .unauthorized:
+                self.bluetoothReady = false
+                self.connectionError = "Bluetooth permission denied. Allow SonoBar under System Settings → Privacy & Security → Bluetooth."
+            case .poweredOff:
+                self.bluetoothReady = false
+                self.connectionError = "Bluetooth is off."
+            default:
+                self.bluetoothReady = false
+            }
+        }
+    }
+}
+
+extension HeadphoneController: IOBluetoothRFCOMMChannelDelegate {
+    nonisolated func rfcommChannelOpenComplete(
+        _ rfcommChannel: IOBluetoothRFCOMMChannel!,
+        status error: IOReturn
+    ) {
+        Task { @MainActor in
+            if error == kIOReturnSuccess || rfcommChannel?.isOpen() == true {
+                self.rfcommChannel = rfcommChannel
+                self.markConnected()
+            }
+        }
+    }
+
+    nonisolated func rfcommChannelData(
+        _ rfcommChannel: IOBluetoothRFCOMMChannel!,
+        data dataPointer: UnsafeMutableRawPointer!,
+        length dataLength: Int
+    ) {
+        guard dataPointer != nil, dataLength > 0 else { return }
+        let received = Array(UnsafeBufferPointer(
+            start: dataPointer.assumingMemoryBound(to: UInt8.self),
+            count: dataLength
+        ))
+        Task { @MainActor in
+            guard let session = self.session else { return }
+            let acks = session.receive(received)
+            if let channel = self.rfcommChannel, !acks.isEmpty {
+                self.write(acks, to: channel)
+            }
+            self.refresh()
+            self.flush()
+        }
+    }
+
+    nonisolated func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
+        Task { @MainActor in
+            guard !self.demo else { return }
+            self.isConnected = false
+            self.rfcommChannel = nil
+            self.session = nil
+            self.log("control channel closed")
+        }
+    }
+}
+
+enum PanelPage: String, Equatable {
+    case quick
+    case sound
+    case equalizer
+    case power
+    case about
+}

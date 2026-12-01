@@ -1,0 +1,29 @@
+name: macOS
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  protocol:
+    name: Protocol tests
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests (no headphones)
+        run: swift test
+
+  app:
+    name: Ad-hoc Apple Silicon app
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned app
+        run: bash scripts/build-macos.sh
+      - name: Zip
+        run: ditto -c -k --keepParent "SonoBar.app" SonoBar-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SonoBar-macos
+          path: SonoBar-macos.zip
+          if-no-files-found: error
