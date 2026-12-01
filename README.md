@@ -17,8 +17,6 @@ What the panel can do today:
 - **Connect.** A Connect button, a switch to connect when the headphones show up, and **Try generic protocol v2** / **Try generic protocol v3** when the paired Sony device is not one of the models below.
 - **About.** Model, name, protocol, firmware, and service UUID when the headset reports them, a link to Budsy, and a button that copies the connection log.
 
-![SonoBar panel](docs/images/sonobar-social-1080x1080.png)
-
 ## Compatibility
 
 | Device | Status |
@@ -81,5 +79,3 @@ SonoBar is an unofficial project. It is not affiliated with, made by, or endorse
 ## License
 
 [MIT](LICENSE). Copyright (c) 2026 Repo23s, and the Budsy copyright retained in [LICENSE](LICENSE).
-
-![Repo23s/SonoBar](docs/images/sonobar-repo-share-1200x630.png)
