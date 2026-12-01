@@ -7,7 +7,8 @@ on:
 jobs:
   protocol:
     name: Protocol tests
-    runs-on: macos-14
+    # macos-14 images were retired on 2026-11-02. macos-15 is Apple Silicon.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Unit tests (no headphones)
@@ -15,7 +16,7 @@ jobs:
 
   app:
     name: Ad-hoc Apple Silicon app
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Build unsigned app

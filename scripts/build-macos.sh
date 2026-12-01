@@ -11,7 +11,15 @@ cd "$ROOT"
 SDK_PATH="$(xcrun --show-sdk-path)"
 echo "Building $APP_NAME for arm64…"
 
-mapfile -t SOURCES < <(find Sources -name '*.swift' | sort)
+# macOS runners ship Bash 3.2, which has no mapfile.
+SOURCES=()
+while IFS= read -r file; do
+  SOURCES+=("$file")
+done < <(find Sources -name '*.swift' | sort)
+if [[ ${#SOURCES[@]} -eq 0 ]]; then
+  echo "No Swift sources under Sources/" >&2
+  exit 1
+fi
 
 swiftc -parse-as-library \
   -O \

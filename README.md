@@ -67,7 +67,7 @@ bash scripts/build-macos.sh
 
 `swift test` does not need headphones. The script compiles an arm64 binary, wraps it as `SonoBar.app`, and ad-hoc signs it (`codesign --sign -`). It does not use a Developer ID and it does not notarize.
 
-GitHub Actions (`.github/workflows/macos.yml`) runs the same tests and uploads `SonoBar-macos.zip` from a `macos-14` runner, which is Apple Silicon. That zip is the build to copy to another Mac.
+GitHub Actions (`.github/workflows/macos.yml`) runs the same tests and uploads `SonoBar-macos.zip` from a `macos-15` runner, which is Apple Silicon. That zip is the build to copy to another Mac. The binary still declares a minimum of macOS 14.
 
 ## Install the ad-hoc app
 
