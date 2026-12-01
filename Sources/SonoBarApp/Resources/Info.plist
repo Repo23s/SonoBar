@@ -8,6 +8,10 @@
 	<string>SonoBar</string>
 	<key>CFBundleExecutable</key>
 	<string>SonoBar</string>
+	<key>CFBundleIconFile</key>
+	<string>SonoBar</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.repo23s.sonobar</string>
 	<key>CFBundleInfoDictionaryVersion</key>

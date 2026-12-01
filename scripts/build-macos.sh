@@ -39,6 +39,33 @@ mkdir -p "$APP_NAME.app/Contents/MacOS" "$APP_NAME.app/Contents/Resources"
 mv "$APP_NAME" "$APP_NAME.app/Contents/MacOS/$APP_NAME"
 cp Sources/SonoBarApp/Resources/Info.plist "$APP_NAME.app/Contents/Info.plist"
 
+echo "Building app icon…"
+ICON_SRC="$ROOT/Assets.xcassets/AppIcon.appiconset"
+ICONSET="$(mktemp -d)/AppIcon.iconset"
+mkdir -p "$ICONSET"
+for name in \
+  icon_16x16.png icon_16x16@2x.png \
+  icon_32x32.png icon_32x32@2x.png \
+  icon_128x128.png icon_128x128@2x.png \
+  icon_256x256.png icon_256x256@2x.png \
+  icon_512x512.png icon_512x512@2x.png
+do
+  cp "$ICON_SRC/$name" "$ICONSET/$name"
+done
+iconutil -c icns "$ICONSET" -o "$APP_NAME.app/Contents/Resources/SonoBar.icns"
+rm -rf "$(dirname "$ICONSET")"
+
+PARTIAL="$(mktemp)"
+xcrun actool "$ROOT/Assets.xcassets" \
+  --compile "$APP_NAME.app/Contents/Resources" \
+  --platform macosx \
+  --minimum-deployment-target 14.0 \
+  --app-icon AppIcon \
+  --output-partial-info-plist "$PARTIAL"
+rm -f "$PARTIAL"
+test -f "$APP_NAME.app/Contents/Resources/SonoBar.icns"
+test -f "$APP_NAME.app/Contents/Resources/Assets.car"
+
 echo "Ad-hoc signing…"
 codesign --force --sign - \
   --identifier "$BUNDLE_ID" \
