@@ -1,89 +1,83 @@
 # SonoBar
 
-Menu-bar controls for Sony WH-1000XM4, WH-1000XM5, WH-1000XM6, WF-1000XM5, and WF-1000XM6 on Apple Silicon Macs (macOS 14 and later).
+[![SonoBar menu bar](docs/images/sonobar-hero-1600x900.png)](docs/images/sonobar-hero-1600x900.png)
 
-SonoBar opens Sony’s Bluetooth RFCOMM control channel next to the audio link macOS already has. It does not install an audio driver, and it does not update firmware.
+SonoBar is a free, open-source macOS menu-bar app for controlling Sony headphones and earbuds. From the panel under the menu-bar icon you can switch noise cancelling and ambient sound, change sound options including DSEE, pick an equalizer, and set power and auto-off.
 
-**SonoBar is an unofficial project. It is not made or endorsed by Vedat Kılıç, Nivorbit, or Sony.** WH-1000XM and WF-1000XM are trademarks of Sony.
+## Features
 
-## Credits
+What the panel can do today:
 
-SonoBar is based on **[Budsy](https://github.com/vedatkilic/budsy)** by **Vedat Kılıç** (Nivorbit), MIT license. Budsy is a menu-bar app for Samsung Galaxy Buds. SonoBar keeps that shell: the status item, the panel under it, launch at login, auto-connect when the headphones show up, and the pattern of a second RFCOMM channel beside macOS audio. The Samsung protocol is gone. The Sony protocol is a separate implementation.
+- **Listening.** Noise cancelling, ambient sound, and off. On the WH-1000XM4, wind reduction is a separate listening mode. Ambient sound has a level slider.
+- **Sound.** Focus on voice, speak-to-chat, and DSEE. Auto ambient appears on the WH-1000XM6 and the WF-1000XM6.
+- **Equalizer.** Presets for the connected model, plus a custom curve you apply from the band sliders.
+- **Power.** Auto-off choices (including when the headphones are taken off) and launch at login.
+- **Connect.** A Connect button, a switch to connect when the headphones show up, and **Try generic protocol v2** / **Try generic protocol v3** when the paired Sony device is not one of the models below.
+- **About.** Model, name, protocol, firmware, and service UUID when the headset reports them, a link to Budsy, and a button that copies the connection log.
 
-The original Budsy copyright notice is in [LICENSE](LICENSE), next to the SonoBar notice.
+![SonoBar panel](docs/images/sonobar-social-1080x1080.png)
 
-The Sony message layouts were reimplemented from published descriptions and captured frames, not by copying another project’s source into this tree:
+## Compatibility
 
-- [PROTOCOL.md](https://github.com/ncr/omarchy-headphones/blob/main/PROTOCOL.md) in ncr/omarchy-headphones (MIT) — framing, escaping, and WH-1000XM4 / WH-1000XM5 captures
-- [mos9527/SonyHeadphonesClient](https://github.com/mos9527/SonyHeadphonesClient) (MIT) — command numbers and field order
-- [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) (GPL-3.0) was read as a cross-check only. No GPL code is included, so SonoBar stays MIT.
+| Device | Status |
+|---|---|
+| WF-1000XM6 | Tested in December 2026 (firmware 2.0.5, protocol v3) |
+| WH-1000XM6 | Supported in the app. Not yet tested on hardware |
+| WH-1000XM5 | Supported in the app. Not yet tested on hardware |
+| WH-1000XM4 | Supported in the app. Not yet tested on hardware |
+| WF-1000XM5 | Supported in the app. Not yet tested on hardware |
+| Other Sony headphones | Experimental. Connect offers **Try generic protocol v2** and **Try generic protocol v3** |
 
-## What each model can do
+SonoBar requires **macOS 14 or later**. The app shipped from GitHub Actions is an **Apple Silicon (arm64)** build. It is not a universal binary, so it does not run on Intel Macs.
 
-| | WH-1000XM4 | WH-1000XM5 | WH-1000XM6 | WF-1000XM5 | WF-1000XM6 |
-|---|---|---|---|---|---|
-| Protocol | v1 | v2 | v2 | v2 | v3 |
-| Service UUID | `96CC203E-5068-46AD-B32D-E316F5E069BA` | `956C7B26-D49A-4BA8-B03F-B17D393CB6E2` | same v2 UUID | same v2 UUID | same v2 UUID |
-| Battery | one percentage | one percentage | one percentage | left, right, and case | left, right, and case |
-| Noise cancelling / ambient / off | yes, plus wind reduction | yes | yes | yes | yes |
-| Ambient level and focus on voice | yes | yes | yes | yes | yes |
-| Speak-to-chat | yes | yes | yes | yes | yes |
-| Auto ambient | no (the phone app’s Adaptive Sound Control is not a headset command) | no | yes | no | yes |
-| Equalizer | classic presets and 6 custom bands | classic presets and 6 custom bands | Off, Heavy, Clear, Hard, Soft, Custom, 10 bands | classic presets and 6 custom bands | Off, Game, Heavy, Clear, Hard, Soft, Custom, 10 bands |
-| DSEE | yes | yes | yes | yes | yes |
-| Auto power off | yes | yes | yes | yes | yes |
+## Install
 
-Every model also gets connection status, auto-connect when a paired set appears, and launch at login. Controls a model does not implement are left out of the panel.
+1. Download **SonoBar-macos.zip** from the latest successful [GitHub Actions](https://github.com/Repo23s/SonoBar/actions) run, or from [Releases](https://github.com/Repo23s/SonoBar/releases) when one is published.
+2. Unzip it and move **SonoBar.app** to `/Applications`.
+3. The app is ad-hoc signed, so macOS blocks the first launch until you approve it. Right-click SonoBar, choose **Open**, then **Open** again. Or clear the quarantine flag:
 
-## What was checked without headphones
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/SonoBar.app
+   ```
 
-`swift test` covers framing, escaping, checksums, split and glued frames, a rejected checksum, command builders, and response parsers for each model. The vectors include published bytes:
+4. Allow **Bluetooth** when macOS asks. SonoBar needs it to open the headphone control channel. macOS keeps handling audio.
 
-- handshake `3e 0c 00 00 00 00 02 00 00 0e 3c`
-- ACK sequence flip
-- the escaped payload example from the protocol notes
-- WH-1000XM4 noise-control writes (off, noise cancelling, ambient level 20)
-- the WH-1000XM5 ambient frame `3e 0c 01 00 00 00 07 68 17 01 01 01 00 0a a0 3c`
-
-## What has not been tried on hardware
-
-Nothing in this repository was run against a real headset. Treat every control as unverified on the metal until you try it:
-
-- WH-1000XM4 noise-control bytes match a published capture. Battery, equalizer, DSEE, speak-to-chat, and auto power off follow the v1 message layout and were not round-tripped here.
-- WH-1000XM5 noise cancelling on inquired type `0x17` matches a published capture. The other v2 commands were not round-tripped here.
-- WH-1000XM6 answers noise-control reads on `0x17` and is documented as notifying later changes on `0x19`, including auto ambient. That wider block is parsed and can be written. It was not captured again for this project. The ten-band equalizer uses the preset ids published for firmware that accepts Heavy / Clear / Hard / Soft / Custom. Band labels in the panel are positions, not Sony’s frequency names.
-- WF-1000XM5 uses the same v2 channel and the left/right and case battery messages. Which noise-control inquired type a given firmware answers, and whether auto power off uses the wearing-detection variant, was not confirmed on a pair.
-
-A headset can ACK a write and then ignore it. The panel updates from the reply or notification, and also moves immediately when you click. If a setting snaps back, that model did not accept the write.
-
-## Build on a Mac
-
-Apple Silicon, macOS 14 or later, with Xcode or the Command Line Tools:
+To build it yourself on an Apple Silicon Mac with Xcode or the Command Line Tools:
 
 ```bash
 swift test
 bash scripts/build-macos.sh
 ```
 
-`swift test` does not need headphones. The script compiles an arm64 binary, wraps it as `SonoBar.app`, and ad-hoc signs it (`codesign --sign -`). It does not use a Developer ID and it does not notarize.
+## How it works
 
-GitHub Actions (`.github/workflows/macos.yml`) runs the same tests and uploads `SonoBar-macos.zip` from a `macos-15` runner, which is Apple Silicon. That zip is the build to copy to another Mac. The binary still declares a minimum of macOS 14.
+macOS already keeps an audio link to the headphones. SonoBar opens a second Bluetooth RFCOMM channel beside that link and sends Sony’s control messages on it. It does not install an audio driver.
 
-## Install the ad-hoc app
+The message layouts are a separate implementation written for SonoBar, based on public research from [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) and [SonyHeadphonesClient](https://github.com/Plutoberth/SonyHeadphonesClient). The menu-bar shell comes from Budsy. See Credits.
 
-1. Unzip and move **SonoBar** to `/Applications`.
-2. Clear the quarantine flag if macOS downloaded the zip:
+## Privacy
 
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/SonoBar.app"
-   ```
+SonoBar does not use the network, does not send telemetry, and does not update firmware. Bluetooth stays on the Mac, between the app and the headphones.
 
-3. **Right-click** SonoBar → **Open** → **Open**. The first launch of an ad-hoc app is blocked until you do that (or use System Settings → Privacy & Security → Open Anyway).
-4. Allow **Bluetooth** when macOS asks. The usage string is in the app’s Info.plist. Without it the control channel cannot open. Audio keeps working either way.
-5. Launch at login is off until you turn it on. An ad-hoc app usually has to live in `/Applications`, and macOS may ask you to approve the login item.
+## Credits
 
-`--demo` opens a stand-in WH-1000XM5 so the panel can be looked at with nothing paired. `--demo --model WH-1000XM6` (or `WF-1000XM5`, `WH-1000XM4`) switches the stand-in.
+![Open source, with credit](docs/images/sonobar-credits-open-source.png)
 
-## macOS 27
+SonoBar is based on **[Budsy](https://github.com/vedatkilic/budsy)** by **Vedat Kılıç** (Nivorbit), MIT license. Budsy is a menu-bar app for Samsung Galaxy Buds. SonoBar keeps that shell: the status item, the panel under it, launch at login, and a second Bluetooth channel beside macOS audio. The Sony control protocol is a separate implementation.
 
-The binary is arm64 and declares a minimum of macOS 14, so it is the slice an Apple Silicon Mac on macOS 27 can run. It has not been launched on macOS 27. Gatekeeper on that release may still require the right-click Open step and `xattr` above. There is no notarized or Developer ID build.
+The Sony message layouts were checked against public research:
+
+- [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) (AGPL-3.0) by the Freeyourgadget contributors
+- [SonyHeadphonesClient](https://github.com/Plutoberth/SonyHeadphonesClient) by Plutoberth and contributors
+
+No Gadgetbridge source is included in this tree. The original Budsy copyright notice is in [LICENSE](LICENSE), next to the SonoBar notice.
+
+## Disclaimer
+
+SonoBar is an unofficial project. It is not affiliated with, made by, or endorsed by Sony, Vedat Kılıç, or Nivorbit. WH-1000XM and WF-1000XM are trademarks of Sony.
+
+## License
+
+[MIT](LICENSE). Copyright (c) 2026 Repo23s, and the Budsy copyright retained in [LICENSE](LICENSE).
+
+![Repo23s/SonoBar](docs/images/sonobar-repo-share-1200x630.png)
