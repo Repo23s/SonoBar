@@ -10,6 +10,7 @@ final class StatusBarController: NSObject {
 
     init(headphones: HeadphoneController) {
         self.headphones = headphones
+        super.init()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.isVisible = true
         item.button?.target = self
