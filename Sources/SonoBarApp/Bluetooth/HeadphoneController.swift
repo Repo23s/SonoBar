@@ -304,12 +304,13 @@ final class HeadphoneController: NSObject {
     private func write(_ bytes: [UInt8], to channel: IOBluetoothRFCOMMChannel) {
         guard !bytes.isEmpty else { return }
         let limit = max(1, Int(channel.getMTU()))
+        let count = bytes.count
         var mutable = bytes
         mutable.withUnsafeMutableBytes { raw in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
             var offset = 0
-            while offset < mutable.count {
-                let size = min(limit, mutable.count - offset)
+            while offset < count {
+                let size = min(limit, count - offset)
                 channel.writeSync(base.advanced(by: offset), length: UInt16(size))
                 offset += size
             }
