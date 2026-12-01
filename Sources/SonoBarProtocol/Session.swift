@@ -6,7 +6,11 @@ public enum HostRequest: Equatable, Sendable {
     case equalizer(EqualizerPreset, bands: [Int])
     case dsee(Bool)
     case speakToChat(Bool)
+    case speakToChatConfig(SpeakSensitivity, SpeakTimeout)
     case autoPowerOff(AutoPowerOff)
+    case refreshMultipoint
+    case switchMultipoint(address: [UInt8])
+    case setMultipointConnected(address: [UInt8], connected: Bool)
 }
 
 /// One control-channel conversation. Owns framing, the alternating sequence
@@ -16,10 +20,15 @@ public final class ControlSession {
     public private(set) var state = HeadphoneState()
     public private(set) var rejectedFrames = 0
 
+    private struct Pending: Equatable {
+        var table: UInt8
+        var payload: [UInt8]
+    }
+
     private var buffer: [UInt8] = []
     private var nextSequence: UInt8 = 0
-    private var queue: [[UInt8]] = []
-    private var inFlight: [UInt8]?
+    private var queue: [Pending] = []
+    private var inFlight: Pending?
     private var inFlightEncoded: [UInt8]?
     private var started = false
     private var didSchedulePoll = false
@@ -37,15 +46,24 @@ public final class ControlSession {
     public func start() {
         guard !started else { return }
         started = true
-        queue.append(Commands.protocolInfo())
+        enqueueRaw(table: Frame.DataType.command, payload: Commands.protocolInfo(), front: false)
         pump()
     }
 
     public func enqueue(_ request: HostRequest) {
-        let bytes = payload(for: request)
+        guard let pending = payload(for: request) else { return }
         applyLocal(request)
-        queue.insert(bytes, at: 0)
+        enqueueRaw(table: pending.table, payload: pending.payload, front: true)
         pump()
+    }
+
+    private func enqueueRaw(table: UInt8, payload: [UInt8], front: Bool) {
+        let pending = Pending(table: table, payload: payload)
+        if front {
+            queue.insert(pending, at: 0)
+        } else {
+            queue.append(pending)
+        }
     }
 
     /// Feeds socket bytes. Returns the ACK frames that must be written before
@@ -68,7 +86,7 @@ public final class ControlSession {
                 } else if frame.dataType == Frame.DataType.command
                     || frame.dataType == Frame.DataType.commandTable2 {
                     acknowledgements.append(contentsOf: Frame.acknowledge(receivedSequence: frame.sequence).encoded())
-                    accept(frame.payload)
+                    accept(frame.payload, table: frame.dataType)
                 }
             }
         }
@@ -86,8 +104,21 @@ public final class ControlSession {
     /// Repeats the command that is still waiting for an ACK. The headphones
     /// often ignore the first frame after the channel opens.
     public func resendInFlight() -> [UInt8]? {
-        guard let payload = inFlight else { return nil }
-        return Frame(dataType: Frame.DataType.command, sequence: nextSequence, payload: payload).encoded()
+        guard let pending = inFlight else { return nil }
+        return Frame(dataType: pending.table, sequence: nextSequence, payload: pending.payload).encoded()
+    }
+
+    /// Drops a command-table-2 request that the headset never answered, so the
+    /// rest of the queue can move. Table 1 commands stay in flight.
+    public func giveUpUnansweredTable2() -> Bool {
+        guard inFlight?.table == Frame.DataType.commandTable2 else { return false }
+        inFlight = nil
+        inFlightEncoded = nil
+        if state.multipointSupported == nil {
+            state.multipointSupported = false
+        }
+        pump()
+        return true
     }
 
     private func applyLocal(_ request: HostRequest) {
@@ -104,12 +135,17 @@ public final class ControlSession {
             state.dseeEnabled = enabled
         case .speakToChat(let enabled):
             state.speakToChat = enabled
+        case .speakToChatConfig(let sensitivity, let timeout):
+            state.speakSensitivity = sensitivity
+            state.speakTimeout = timeout
         case .autoPowerOff(let mode):
             state.autoPowerOff = mode
+        case .refreshMultipoint, .switchMultipoint, .setMultipointConnected:
+            break
         }
     }
 
-    private func accept(_ payload: [UInt8]) {
+    private func accept(_ payload: [UInt8], table: UInt8) {
         if let reported = Commands.generation(ofProtocolInfo: payload) {
             // WF-1000XM6 answers the same 8-byte init as v2, then uses the v3
             // ambient and equalizer blocks on that link.
@@ -117,6 +153,10 @@ public final class ControlSession {
             state.generation = effective
             state.generationAgreesWithModel = effective == model.generation
             schedulePollIfNeeded(effective)
+        }
+        if table == Frame.DataType.commandTable2 {
+            absorbMultipoint(payload)
+            return
         }
         let autoOn: UInt8 = (state.generation ?? model.generation) == .v3 ? 0x01 : 0x00
         _ = Commands.apply(payload, to: &state, profile: model.equalizer, autoAmbientOn: autoOn)
@@ -130,74 +170,118 @@ public final class ControlSession {
         guard !didSchedulePoll else { return }
         didSchedulePoll = true
         if model.isEarbud {
-            queue.append(Commands.batteryGet(generation: generation, kind: Commands.batteryLeftRight))
-            queue.append(Commands.batteryGet(generation: generation, kind: Commands.batteryCase))
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.batteryGet(generation: generation, kind: Commands.batteryLeftRight), front: false)
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.batteryGet(generation: generation, kind: Commands.batteryCase), front: false)
         } else {
-            queue.append(Commands.batteryGet(generation: generation, kind: Commands.batterySingle))
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.batteryGet(generation: generation, kind: Commands.batterySingle), front: false)
         }
         if model.supportsNoiseControl {
-            queue.append(Commands.noiseGet(generation: generation))
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.noiseGet(generation: generation), front: false)
         }
         if model.supportsAutoAmbient && generation != .v3 {
-            queue.append(Commands.autoAmbientGet())
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.autoAmbientGet(), front: false)
         }
         if model.supportsEqualizer {
-            queue.append(Commands.equalizerGet(generation: generation))
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.equalizerGet(generation: generation), front: false)
         }
         if model.supportsDSEE {
-            queue.append(Commands.dseeGet(generation: generation))
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.dseeGet(generation: generation), front: false)
         }
         if model.supportsSpeakToChat {
-            queue.append(Commands.speakToChatGet(generation: generation))
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.speakToChatGet(generation: generation), front: false)
+        }
+        if model.supportsSpeakToChatConfig {
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.speakToChatConfigGet(generation: generation), front: false)
         }
         if model.supportsAutoPowerOff {
-            queue.append(Commands.autoPowerOffGet(generation: generation))
+            enqueueRaw(table: Frame.DataType.command, payload: Commands.autoPowerOffGet(generation: generation), front: false)
         }
-        queue.append(Commands.firmwareGet())
+        enqueueRaw(table: Frame.DataType.command, payload: Commands.firmwareGet(), front: false)
+        if model.supportsMultipoint {
+            enqueueRaw(table: Frame.DataType.commandTable2, payload: Multipoint.supportRequest, front: false)
+        }
     }
 
-    private func payload(for request: HostRequest) -> [UInt8] {
+    private func absorbMultipoint(_ payload: [UInt8]) {
+        guard let event = Multipoint.parse(payload) else { return }
+        switch event {
+        case .support(let list, let canSwitch):
+            state.multipointSupported = list
+            state.multipointCanSwitch = canSwitch && list
+            if list {
+                enqueueRaw(table: Frame.DataType.commandTable2, payload: Multipoint.deviceListRequest, front: false)
+            }
+        case .devices(let devices):
+            state.multipointSupported = true
+            state.multipointDevices = devices
+        case .ignored:
+            if state.multipointSupported == true {
+                enqueueRaw(table: Frame.DataType.commandTable2, payload: Multipoint.deviceListRequest, front: false)
+            }
+        }
+    }
+
+    private func payload(for request: HostRequest) -> Pending? {
         let generation = state.generation ?? model.generation
         let noise = state.noise ?? NoiseState(mode: .noiseCancelling, ambientLevel: 10, focusOnVoice: false)
+        let table1 = Frame.DataType.command
+        let table2 = Frame.DataType.commandTable2
         switch request {
         case .noise(let requested):
+            let bytes: [UInt8]
             switch generation {
-            case .v1: return Commands.noiseSetV1(requested)
-            case .v2: return Commands.noiseSetV2(requested)
-            case .v3: return Commands.noiseSetV3(requested)
+            case .v1: bytes = Commands.noiseSetV1(requested)
+            case .v2: bytes = Commands.noiseSetV2(requested)
+            case .v3: bytes = Commands.noiseSetV3(requested)
             }
+            return Pending(table: table1, payload: bytes)
         case .autoAmbient(let enabled):
             if generation == .v3 {
                 var updated = noise
                 updated.autoAmbient = enabled
-                return Commands.noiseSetV3(updated)
+                return Pending(table: table1, payload: Commands.noiseSetV3(updated))
             }
-            return Commands.autoAmbientSet(
+            return Pending(table: table1, payload: Commands.autoAmbientSet(
                 noise: noise,
                 enabled: enabled,
                 sensitivity: autoAmbientSensitivity
-            )
+            ))
         case .equalizer(let preset, let bands):
-            return Commands.equalizerSet(
+            return Pending(table: table1, payload: Commands.equalizerSet(
                 generation: generation,
                 preset: preset,
                 bands: bands,
                 profile: model.equalizer
-            )
+            ))
         case .dsee(let enabled):
-            return Commands.dseeSet(generation: generation, enabled: enabled)
+            return Pending(table: table1, payload: Commands.dseeSet(generation: generation, enabled: enabled))
         case .speakToChat(let enabled):
-            return Commands.speakToChatSet(generation: generation, enabled: enabled)
+            return Pending(table: table1, payload: Commands.speakToChatSet(generation: generation, enabled: enabled))
+        case .speakToChatConfig(let sensitivity, let timeout):
+            return Pending(table: table1, payload: Commands.speakToChatConfigSet(
+                generation: generation,
+                sensitivity: sensitivity,
+                timeout: timeout
+            ))
         case .autoPowerOff(let mode):
-            return Commands.autoPowerOffSet(generation: generation, mode: mode)
+            return Pending(table: table1, payload: Commands.autoPowerOffSet(generation: generation, mode: mode))
+        case .refreshMultipoint:
+            guard state.multipointSupported == true else { return nil }
+            return Pending(table: table2, payload: Multipoint.deviceListRequest)
+        case .switchMultipoint(let address):
+            guard state.multipointCanSwitch, let bytes = Multipoint.switchSource(address: address) else { return nil }
+            return Pending(table: table2, payload: bytes)
+        case .setMultipointConnected(let address, let connected):
+            guard state.multipointCanSwitch, let bytes = Multipoint.setConnected(connected, address: address) else { return nil }
+            return Pending(table: table2, payload: bytes)
         }
     }
 
     private func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
-        let payload = queue.removeFirst()
-        let frame = Frame(dataType: Frame.DataType.command, sequence: nextSequence, payload: payload)
-        inFlight = payload
+        let pending = queue.removeFirst()
+        let frame = Frame(dataType: pending.table, sequence: nextSequence, payload: pending.payload)
+        inFlight = pending
         inFlightEncoded = frame.encoded()
     }
 }

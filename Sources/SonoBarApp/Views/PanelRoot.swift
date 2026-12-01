@@ -25,6 +25,10 @@ struct PanelRoot: View {
                 DetailPage(title: "About", back: { headphones.page = .quick }) {
                     AboutPage(headphones: headphones)
                 }
+            case .devices:
+                DetailPage(title: "Devices", back: { headphones.page = .quick }) {
+                    DevicesPage(headphones: headphones)
+                }
             }
         }
         .padding(.vertical, 8)
@@ -61,10 +65,14 @@ private struct QuickPanel: View {
                     .padding(.bottom, 8)
             }
             if headphones.isConnected {
+                batterySection
                 noiseSection
                 link("Sound", subtitle: soundSubtitle, page: .sound)
                 link("Equalizer", subtitle: headphones.status.equalizer?.preset.title ?? "Preset", page: .equalizer)
                 link("Power", subtitle: headphones.status.autoPowerOff?.title ?? "Auto off", page: .power)
+                if headphones.status.multipointSupported == true {
+                    link("Devices", subtitle: deviceSubtitle, page: .devices)
+                }
             } else {
                 disconnected
             }
@@ -102,6 +110,46 @@ private struct QuickPanel: View {
         }
         if headphones.isConnecting { return "Opening the control channel…" }
         return "Not connected"
+    }
+
+    private var deviceSubtitle: String {
+        let playing = headphones.status.multipointDevices.first { $0.isPlaying }?.name
+        if let playing { return "Playing from \(playing)" }
+        let connected = headphones.status.multipointDevices.filter(\.isConnected).count
+        return connected == 0 ? "Paired devices" : "\(connected) connected"
+    }
+
+    @ViewBuilder
+    private var batterySection: some View {
+        sectionTitle("Battery")
+        let battery = headphones.status.battery
+        if headphones.model?.showsSingleBattery == true {
+            batteryLine("Headphones", level: battery.single, charging: battery.singleCharging)
+        }
+        if headphones.model?.showsPerBudBattery == true {
+            batteryLine("Left", level: battery.left, charging: battery.leftCharging)
+            batteryLine("Right", level: battery.right, charging: battery.rightCharging)
+        }
+        if headphones.model?.showsCaseBattery == true {
+            batteryLine("Case", level: battery.caseLevel, charging: battery.caseCharging)
+        }
+    }
+
+    private func batteryLine(_ title: String, level: Int?, charging: Bool) -> some View {
+        HStack {
+            Text(title).font(.system(size: 13))
+            Spacer()
+            Text(batteryValue(level, charging: charging))
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 26)
+    }
+
+    private func batteryValue(_ level: Int?, charging: Bool) -> String {
+        guard let level else { return "—" }
+        return charging ? "\(level)% · charging" : "\(level)%"
     }
 
     private var soundSubtitle: String {
@@ -278,6 +326,28 @@ private struct SoundPage: View {
                     headphones.status.speakToChat ?? false
                 } set: { headphones.setSpeakToChat($0) }
             }
+            if model.supportsSpeakToChatConfig {
+                Text("Sensitivity")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+                ForEach(SpeakSensitivity.allCases) { sensitivity in
+                    CheckRow(title: sensitivity.title, checked: headphones.status.speakSensitivity == sensitivity) {
+                        headphones.setSpeakSensitivity(sensitivity)
+                    }
+                }
+                Text("Resume after")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+                ForEach(SpeakTimeout.allCases) { timeout in
+                    CheckRow(title: timeout.title, checked: headphones.status.speakTimeout == timeout) {
+                        headphones.setSpeakTimeout(timeout)
+                    }
+                }
+            }
             if model.supportsAutoAmbient {
                 ToggleRow(title: "Auto ambient", subtitle: "WH-1000XM6 adjusts ambient sound on its own") {
                     headphones.status.noise?.autoAmbient ?? false
@@ -311,6 +381,9 @@ private struct EqualizerPage: View {
                 BandEditor(headphones: headphones, profile: model.equalizer)
             } else {
                 Footnote(text: "Choose Custom to edit the band sliders.")
+            }
+            if model.supportsTenBandPresets {
+                SavedPresetEditor(headphones: headphones)
             }
         } else {
             Footnote(text: "Connect a headset to change the equalizer.")
@@ -372,7 +445,158 @@ private struct PowerPage: View {
         ToggleRow(title: "Launch at login", subtitle: "So the menu bar icon is there when the headphones connect") {
             LaunchAtLogin.isEnabled || LaunchAtLogin.wantsLaunch
         } set: { LaunchAtLogin.set($0) }
+        ToggleRow(title: "Low battery alert", subtitle: "One notice each time the level falls, at or below the threshold") {
+            headphones.lowBatteryAlertsEnabled
+        } set: { headphones.setLowBatteryAlerts($0) }
+        if headphones.lowBatteryAlertsEnabled {
+            HStack {
+                Text("Threshold").font(.system(size: 13))
+                Spacer()
+                Text("\(headphones.lowBatteryThreshold)%")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            Slider(
+                value: Binding(
+                    get: { Double(headphones.lowBatteryThreshold) },
+                    set: { headphones.setLowBatteryThreshold(Int($0.rounded())) }
+                ),
+                in: 5...50,
+                step: 5
+            )
+            .padding(.horizontal, 14)
+            if headphones.model?.showsCaseBattery == true {
+                ToggleRow(title: "Include the case", subtitle: "Off unless you want a case alert too") {
+                    headphones.lowBatteryIncludeCase
+                } set: { headphones.setLowBatteryIncludeCase($0) }
+            }
+        }
         Footnote(text: "Login items for an ad-hoc app usually need the app to live in /Applications, and macOS may ask you to approve it in System Settings.")
+    }
+}
+
+private struct DevicesPage: View {
+    var headphones: HeadphoneController
+
+    var body: some View {
+        if headphones.status.multipointDevices.isEmpty {
+            Footnote(text: "No paired devices were reported yet.")
+        } else {
+            ForEach(headphones.status.multipointDevices) { device in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(device.name.isEmpty ? device.address : device.name)
+                            .font(.system(size: 13))
+                        Spacer()
+                        if device.isPlaying {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    Text(device.isConnected ? (device.isPlaying ? "Connected · playing" : "Connected") : "Paired")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    if headphones.status.multipointCanSwitch {
+                        HStack {
+                            if device.isConnected && !device.isPlaying {
+                                Button("Play here") { headphones.switchMultipoint(to: device) }
+                                    .buttonStyle(.bordered)
+                            }
+                            Button(device.isConnected ? "Disconnect" : "Connect") {
+                                headphones.setMultipointConnected(!device.isConnected, device: device)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+            }
+            if !headphones.status.multipointCanSwitch {
+                Footnote(text: "This headset listed its devices, and did not offer switching.")
+            }
+        }
+    }
+}
+
+private struct SavedPresetEditor: View {
+    var headphones: HeadphoneController
+    @State private var name = ""
+    @State private var bundleID = ""
+    @State private var mode: NoiseMode = .ambient
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Saved curves")
+            TextField("Preset name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 14)
+            Button("Save current 10 bands") {
+                headphones.savePreset(name: name, bands: headphones.status.equalizer?.bands ?? Array(repeating: 0, count: 10))
+                name = ""
+            }
+            .buttonStyle(.bordered)
+            .padding(.horizontal, 14)
+            .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            ForEach(headphones.savedPresets) { preset in
+                HStack {
+                    Button(preset.name) { headphones.applyPreset(preset) }
+                        .buttonStyle(.plain)
+                    Spacer()
+                    Button("Rename") { headphones.renamePreset(preset, to: name) }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Delete") { headphones.deletePreset(preset) }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                }
+                .padding(.horizontal, 14)
+            }
+            sectionLabel("When an app comes forward")
+            ToggleRow(title: "Apply a rule", subtitle: "Uses the frontmost app. No Accessibility permission.") {
+                headphones.appAutomationEnabled
+            } set: { headphones.setAppAutomation($0) }
+            TextField("Bundle id, for example us.zoom.xos", text: $bundleID)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 14)
+            Picker("Listening", selection: $mode) {
+                ForEach(NoiseMode.allCases) { item in
+                    Text(item.title).tag(item)
+                }
+            }
+            .padding(.horizontal, 14)
+            Button("Save app rule") {
+                headphones.addAppRule(bundleID: bundleID, presetID: nil, mode: mode)
+                bundleID = ""
+            }
+            .buttonStyle(.bordered)
+            .padding(.horizontal, 14)
+            .disabled(bundleID.trimmingCharacters(in: .whitespaces).isEmpty)
+            ForEach(headphones.appRules) { rule in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(rule.bundleID).font(.system(size: 12))
+                        Text(rule.mode?.title ?? "Preset").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Delete") { headphones.deleteAppRule(rule) }
+                        .font(.system(size: 11))
+                }
+                .padding(.horizontal, 14)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
     }
 }
 

@@ -8,10 +8,12 @@ SonoBar is a free, open-source macOS menu-bar app for controlling Sony headphone
 
 What the panel can do today:
 
+- **Battery.** A battery row in the panel. Earbuds show left, right, and the case. Over-ear headphones show one percentage. A charging reading is labeled. These rows are in the app and have not had a hardware pass since they were added.
 - **Listening.** Noise cancelling, ambient sound, and off. On the WH-1000XM4, wind reduction is a separate listening mode. Ambient sound has a level slider.
-- **Sound.** Focus on voice, speak-to-chat, and DSEE. Auto ambient appears on the WH-1000XM6 and the WF-1000XM6.
-- **Equalizer.** Presets for the connected model, plus a custom curve you apply from the band sliders.
-- **Power.** Auto-off choices (including when the headphones are taken off) and launch at login.
+- **Sound.** Focus on voice, speak-to-chat, and DSEE. Speak-to-chat also has sensitivity and a resume time. Auto ambient appears on the WH-1000XM6 and the WF-1000XM6. The new speak-to-chat detail has not had a hardware pass yet.
+- **Equalizer.** Presets for the connected model, plus a custom curve you apply from the band sliders. Ten-band models can save, rename, and delete named curves on this Mac, and can optionally apply a curve or a listening mode when an app comes to the front (for example Zoom to Ambient). That automation uses the normal frontmost-app notification and does not ask for Accessibility. Saved curves and app rules have not had a hardware pass yet.
+- **Power.** Auto-off choices (including when the headphones are taken off), launch at login, and a low-battery notification. The notice defaults to 20%, fires once each time the level drops to a new reading at or below that line, and skips the case unless you include it. The notification has not had a hardware pass yet.
+- **Devices.** On protocol v2 and v3, if the headset advertises the multipoint list, the panel shows paired and connected devices and can switch playback or connect and disconnect one. The section stays hidden when the headset does not offer it, including on the WH-1000XM4. The device list has not had a hardware pass yet.
 - **Connect.** A Connect button, a switch to connect when the headphones show up, and **Try generic protocol v2** / **Try generic protocol v3** when the paired Sony device is not one of the models below.
 - **About.** Model, name, protocol, firmware, and service UUID when the headset reports them, a link to Budsy, and a button that copies the connection log.
 
@@ -21,7 +23,7 @@ What the panel can do today:
 
 | Device | Status |
 |---|---|
-| WF-1000XM6 | Tested in December 2026 (firmware 2.0.5, protocol v3) |
+| WF-1000XM6 | Connection and the main controls were tested in December 2026 (firmware 2.0.5, protocol v3). Battery in the panel, speak-to-chat detail, multipoint, saved curves, app rules, and low-battery notices are in this build and still untested on hardware |
 | WH-1000XM6 | Supported in the app. Not yet tested on hardware |
 | WH-1000XM5 | Supported in the app. Not yet tested on hardware |
 | WH-1000XM4 | Supported in the app. Not yet tested on hardware |

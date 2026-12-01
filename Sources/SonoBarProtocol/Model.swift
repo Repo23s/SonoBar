@@ -82,6 +82,13 @@ public enum HeadphoneModel: String, CaseIterable, Identifiable, Sendable {
     /// WH-1000XM4. The v2 models fold wind handling into noise cancelling.
     public var supportsWindReduction: Bool { self == .wh1000xm4 }
     public var supportsSpeakToChat: Bool { true }
+    /// Sensitivity and timeout travel in a second speak-to-chat message.
+    /// Every model that has the switch also has that message in the public layouts.
+    public var supportsSpeakToChatConfig: Bool { supportsSpeakToChat }
+    /// Device list, switch, and connect/disconnect live on command table 2.
+    /// v1 headsets do not advertise that table, so the panel hides the section.
+    public var supportsMultipoint: Bool { generation != .v1 }
+    public var supportsTenBandPresets: Bool { equalizer.bandCount == 10 }
     /// Headset-side auto ambient (noise-adaptive) rides the wider NC block
     /// the WH-1000XM6 notifies. The phone-side Adaptive Sound Control feature
     /// in Sony's app is not a headset command, so it is not offered elsewhere.
@@ -274,7 +281,7 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-public enum NoiseMode: String, CaseIterable, Identifiable, Sendable {
+public enum NoiseMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case off
     case noiseCancelling
     case ambient
@@ -370,12 +377,77 @@ public struct NoiseState: Equatable, Sendable {
     }
 }
 
+public enum SpeakSensitivity: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case auto
+    case high
+    case low
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .auto: return "Auto"
+        case .high: return "High"
+        case .low: return "Low"
+        }
+    }
+
+    public var wireID: UInt8 {
+        switch self {
+        case .auto: return 0x00
+        case .high: return 0x01
+        case .low: return 0x02
+        }
+    }
+
+    public static func from(wireID: UInt8) -> SpeakSensitivity? {
+        allCases.first { $0.wireID == wireID }
+    }
+}
+
+public enum SpeakTimeout: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case short
+    case standard
+    case long
+    case off
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .short: return "Short"
+        case .standard: return "Standard"
+        case .long: return "Long"
+        case .off: return "Off"
+        }
+    }
+
+    public var wireID: UInt8 {
+        switch self {
+        case .short: return 0x00
+        case .standard: return 0x01
+        case .long: return 0x02
+        case .off: return 0x03
+        }
+    }
+
+    public static func from(wireID: UInt8) -> SpeakTimeout? {
+        allCases.first { $0.wireID == wireID }
+    }
+}
+
 public struct HeadphoneState: Equatable, Sendable {
     public var battery = BatteryReading()
     public var noise: NoiseState?
     public var equalizer: EqualizerState?
     public var dseeEnabled: Bool?
     public var speakToChat: Bool?
+    public var speakSensitivity: SpeakSensitivity?
+    public var speakTimeout: SpeakTimeout?
+    /// Nil until command table 2 answers. False hides the Devices section.
+    public var multipointSupported: Bool?
+    public var multipointCanSwitch = false
+    public var multipointDevices: [MultipointDevice] = []
     public var autoPowerOff: AutoPowerOff?
     public var firmware: String?
     public var generation: ProtocolGeneration?

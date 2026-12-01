@@ -367,6 +367,78 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(session.state.dseeEnabled, true)
     }
 
+    func testSpeakToChatConfigPackets() {
+        XCTAssertEqual(Commands.speakToChatConfigGet(generation: .v1), [0xFA, 0x05])
+        XCTAssertEqual(Commands.speakToChatConfigGet(generation: .v3), [0xFA, 0x0C])
+        XCTAssertEqual(
+            Commands.speakToChatConfigSet(generation: .v1, sensitivity: .low, timeout: .long),
+            [0xFC, 0x05, 0x00, 0x02, 0x00, 0x02]
+        )
+        XCTAssertEqual(
+            Commands.speakToChatConfigSet(generation: .v2, sensitivity: .high, timeout: .short),
+            [0xFC, 0x0C, 0x01, 0x00]
+        )
+        var state = HeadphoneState()
+        XCTAssertTrue(Commands.apply([0xFB, 0x0C, 0x01, 0x02], to: &state, profile: .wf1000xm6))
+        XCTAssertEqual(state.speakSensitivity, .high)
+        XCTAssertEqual(state.speakTimeout, .long)
+        XCTAssertTrue(Commands.apply([0xFD, 0x05, 0x00, 0x00, 0x01, 0x01], to: &state, profile: .classic))
+        XCTAssertEqual(state.speakSensitivity, .auto)
+        XCTAssertEqual(state.speakTimeout, .standard)
+    }
+
+    func testMultipointDeviceListAndSwitch() {
+        let address = Array("AA:BB:CC:DD:EE:FF".utf8)
+        XCTAssertEqual(address.count, 17)
+        XCTAssertEqual(Multipoint.deviceListRequest, [0x36, 0x02])
+        XCTAssertEqual(Multipoint.switchSource(address: address), [0x3C, 0x01] + address)
+        XCTAssertEqual(Multipoint.setConnected(false, address: address), [0x3C, 0x02, 0x00] + address)
+        XCTAssertNil(Multipoint.switchSource(address: [0x01]))
+
+        var payload: [UInt8] = [0x37, 0x02, 0x01]
+        payload.append(contentsOf: address)
+        payload.append(0x01)
+        payload.append(contentsOf: [0x00, 0x04, 0x04])
+        let name = Array("Phone".utf8)
+        payload.append(UInt8(name.count))
+        payload.append(contentsOf: name)
+        payload.append(0x01)
+        guard case .devices(let devices) = Multipoint.parse(payload) else {
+            return XCTFail("expected a device list")
+        }
+        XCTAssertEqual(devices.map(\.name), ["Phone"])
+        XCTAssertTrue(devices[0].isConnected)
+        XCTAssertTrue(devices[0].isPlaying)
+
+        guard case .support(let list, let canSwitch) = Multipoint.parse([0x07, 0x00, 0x02, 0x32, 0x01, 0x31, 0x01]) else {
+            return XCTFail("expected support functions")
+        }
+        XCTAssertTrue(list)
+        XCTAssertTrue(canSwitch)
+        guard case .support(let hidden, _) = Multipoint.parse([0x07, 0x00, 0x01, 0x10, 0x01]) else {
+            return XCTFail("expected an empty capability")
+        }
+        XCTAssertFalse(hidden)
+    }
+
+    func testLowBatteryAlertsOncePerDropAndSkipsTheCase() {
+        var tracker = BatteryAlertTracker(threshold: 20)
+        var was = BatteryReading()
+        var now = BatteryReading()
+        now.left = 18
+        now.right = 30
+        now.caseLevel = 5
+        XCTAssertEqual(tracker.drops(from: was, to: now), [BatteryAlert(place: .left, level: 18)])
+        XCTAssertTrue(tracker.drops(from: now, to: now).isEmpty)
+        was = now
+        now.left = 15
+        XCTAssertEqual(tracker.drops(from: was, to: now), [BatteryAlert(place: .left, level: 15)])
+        tracker.includeCase = true
+        was = now
+        now.caseLevel = 4
+        XCTAssertEqual(tracker.drops(from: was, to: now), [BatteryAlert(place: .case, level: 4)])
+    }
+
     func testRejectedFrameDoesNotAcknowledge() {
         var bad = Frame(dataType: 0x0C, sequence: 0, payload: [0x67, 0x17, 0x01, 0x01, 0x00, 0x00, 0x05]).encoded()
         bad[bad.count - 2] = bad[bad.count - 2] &+ 1

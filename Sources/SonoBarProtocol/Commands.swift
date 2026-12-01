@@ -104,6 +104,31 @@ public enum Commands {
         }
     }
 
+    public static let speakConfigGet: UInt8 = 0xFA
+    public static let speakConfigReply: UInt8 = 0xFB
+    public static let speakConfigSet: UInt8 = 0xFC
+    public static let speakConfigNotify: UInt8 = 0xFD
+
+    public static func speakToChatConfigGet(generation: ProtocolGeneration) -> [UInt8] {
+        switch generation {
+        case .v1: return [speakConfigGet, v1SpeakType]
+        case .v2, .v3: return [speakConfigGet, v2SpeakType]
+        }
+    }
+
+    public static func speakToChatConfigSet(
+        generation: ProtocolGeneration,
+        sensitivity: SpeakSensitivity,
+        timeout: SpeakTimeout
+    ) -> [UInt8] {
+        switch generation {
+        case .v1:
+            return [speakConfigSet, v1SpeakType, 0x00, sensitivity.wireID, 0x00, timeout.wireID]
+        case .v2, .v3:
+            return [speakConfigSet, v2SpeakType, sensitivity.wireID, timeout.wireID]
+        }
+    }
+
     public static func autoPowerOffGet(generation: ProtocolGeneration) -> [UInt8] {
         switch generation {
         case .v1: return [Code.systemGet, v1PowerOffType]
@@ -293,6 +318,8 @@ public enum Commands {
             return false
         case Code.deviceInfoReply:
             return applyFirmware(payload, to: &state)
+        case speakConfigReply, speakConfigNotify:
+            return applySpeakConfig(payload, to: &state)
         default:
             return false
         }
@@ -409,6 +436,25 @@ public enum Commands {
         }
         if type == v2DseeType, payload.count >= 3 {
             state.dseeEnabled = payload[2] == 0x01
+            return true
+        }
+        return false
+    }
+
+    private static func applySpeakConfig(_ payload: [UInt8], to state: inout HeadphoneState) -> Bool {
+        guard payload.count >= 2 else { return false }
+        if payload[1] == v1SpeakType, payload.count >= 6,
+           let sensitivity = SpeakSensitivity.from(wireID: payload[3]),
+           let timeout = SpeakTimeout.from(wireID: payload[5]) {
+            state.speakSensitivity = sensitivity
+            state.speakTimeout = timeout
+            return true
+        }
+        if payload[1] == v2SpeakType, payload.count >= 4,
+           let sensitivity = SpeakSensitivity.from(wireID: payload[2]),
+           let timeout = SpeakTimeout.from(wireID: payload[3]) {
+            state.speakSensitivity = sensitivity
+            state.speakTimeout = timeout
             return true
         }
         return false
