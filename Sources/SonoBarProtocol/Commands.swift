@@ -261,7 +261,11 @@ public enum Commands {
         switch command {
         case Code.protocolInfoReply:
             if let generation = generation(ofProtocolInfo: payload) {
-                state.generation = generation
+                // An 8-byte init is the v2 shape. A v3 model keeps that
+                // dialect after the session has already recorded it.
+                if !(state.generation == .v3 && generation == .v2) {
+                    state.generation = generation
+                }
                 return true
             }
             return false
