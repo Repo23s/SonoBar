@@ -67,7 +67,7 @@ public enum Commands {
     public static func batteryGet(generation: ProtocolGeneration, kind: UInt8) -> [UInt8] {
         switch generation {
         case .v1: return [Code.v1BatteryGet, kind]
-        case .v2: return [Code.v2PowerStatusGet, kind]
+        case .v2, .v3: return [Code.v2PowerStatusGet, kind]
         }
     }
 
@@ -75,6 +75,7 @@ public enum Commands {
         switch generation {
         case .v1: return [Code.noiseGet, v1NoiseType]
         case .v2: return [Code.noiseGet, v2NoiseType]
+        case .v3: return [Code.noiseGet, v2AutoAmbientType]
         }
     }
 
@@ -85,28 +86,28 @@ public enum Commands {
     public static func equalizerGet(generation: ProtocolGeneration) -> [UInt8] {
         switch generation {
         case .v1: return [Code.equalizerGet, v1EqualizerType]
-        case .v2: return [Code.equalizerGet, v2EqualizerType]
+        case .v2, .v3: return [Code.equalizerGet, v2EqualizerType]
         }
     }
 
     public static func dseeGet(generation: ProtocolGeneration) -> [UInt8] {
         switch generation {
         case .v1: return [Code.audioGet, v1DseeType]
-        case .v2: return [Code.audioGet, v2DseeType]
+        case .v2, .v3: return [Code.audioGet, v2DseeType]
         }
     }
 
     public static func speakToChatGet(generation: ProtocolGeneration) -> [UInt8] {
         switch generation {
         case .v1: return [Code.systemGet, v1SpeakType]
-        case .v2: return [Code.systemGet, v2SpeakType]
+        case .v2, .v3: return [Code.systemGet, v2SpeakType]
         }
     }
 
     public static func autoPowerOffGet(generation: ProtocolGeneration) -> [UInt8] {
         switch generation {
         case .v1: return [Code.systemGet, v1PowerOffType]
-        case .v2: return [Code.v2PowerParamGet, v2PowerOffType]
+        case .v2, .v3: return [Code.v2PowerParamGet, v2PowerOffType]
         }
     }
 
@@ -126,6 +127,21 @@ public enum Commands {
         let level: UInt8 = noise.mode == .ambient ? UInt8(clamping: noise.ambientLevel) : 0x00
         let voice: UInt8 = noise.focusOnVoice ? 0x01 : 0x00
         return [Code.noiseSet, v1NoiseType, effect, 0x01, ncValue, 0x01, voice, level]
+    }
+
+    /// v3 noise-control write. Same fields as the wider v2 block, but the
+    /// auto-ambient byte is `0x01` when adaptive ambient is on.
+    public static func noiseSetV3(_ noise: NoiseState) -> [UInt8] {
+        let effect: UInt8 = noise.mode == .off ? 0x00 : 0x01
+        let mode: UInt8 = noise.mode == .ambient ? 0x01 : 0x00
+        let voice: UInt8 = noise.focusOnVoice ? 0x01 : 0x00
+        let autoOn = noise.autoAmbient == true
+        return [
+            Code.noiseSet, v2AutoAmbientType, 0x01, effect, mode, voice,
+            UInt8(clamping: noise.ambientLevel),
+            autoOn ? 0x01 : 0x00,
+            autoOn ? 0x00 : 0x00,
+        ]
     }
 
     /// v2 noise-control write for inquired type `0x17`.
@@ -158,25 +174,31 @@ public enum Commands {
         bands: [Int],
         profile: EqualizerProfile
     ) -> [UInt8] {
-        let type: UInt8 = generation == .v1 ? v1EqualizerType : v2EqualizerType
+        let type: UInt8
+        switch generation {
+        case .v1: type = v1EqualizerType
+        case .v2, .v3: type = v2EqualizerType
+        }
         let presetID: UInt8
         let steps: [UInt8]
         if preset == .custom {
             // The WH-1000XM4 capture writes manual bands under preset `0xFF`.
+            // WF-1000XM6 writes the ten bands under inquired type `0x04`.
             presetID = generation == .v1 ? 0xFF : EqualizerPreset.custom.wireID
             steps = bands.prefix(profile.bandCount).map { encodeGain($0, profile: profile) }
         } else {
             presetID = preset.wireID
             steps = []
         }
-        return [Code.equalizerSet, type, presetID, UInt8(steps.count)] + steps
+        let inquired: UInt8 = (preset == .custom && profile == .wf1000xm6) ? 0x04 : type
+        return [Code.equalizerSet, inquired, presetID, UInt8(steps.count)] + steps
     }
 
     public static func dseeSet(generation: ProtocolGeneration, enabled: Bool) -> [UInt8] {
         switch generation {
         case .v1:
             return [Code.audioSet, v1DseeType, 0x00, enabled ? 0x01 : 0x00]
-        case .v2:
+        case .v2, .v3:
             return [Code.audioSet, v2DseeType, enabled ? 0x01 : 0x00]
         }
     }
@@ -186,7 +208,7 @@ public enum Commands {
         case .v1:
             // v1 booleans use 0x01 for on.
             return [Code.systemSet, v1SpeakType, 0x00, enabled ? 0x01 : 0x00]
-        case .v2:
+        case .v2, .v3:
             // v2 OnOffSettingValue uses 0x00 for on. The following byte is the
             // preview flag; Headphones Connect leaves preview off (0x01).
             return [Code.systemSet, v2SpeakType, enabled ? 0x00 : 0x01, 0x01]
@@ -204,18 +226,18 @@ public enum Commands {
         switch generation {
         case .v1:
             return [Code.systemSet, v1PowerOffType, 0x01, mode.wireID, remembered]
-        case .v2:
+        case .v2, .v3:
             return [Code.v2PowerParamSet, v2PowerOffType, mode.wireID, remembered]
         }
     }
 
     public static func encodeGain(_ gain: Int, profile: EqualizerProfile) -> UInt8 {
         let clamped = min(profile.gainRange.upperBound, max(profile.gainRange.lowerBound, gain))
-        return UInt8(clamping: clamped + 10)
+        return UInt8(clamping: clamped + profile.gainOffset)
     }
 
     public static func decodeGain(_ byte: UInt8, profile: EqualizerProfile) -> Int {
-        let value = Int(byte) - 10
+        let value = Int(byte) - profile.gainOffset
         return min(profile.gainRange.upperBound, max(profile.gainRange.lowerBound, value))
     }
 
@@ -227,7 +249,12 @@ public enum Commands {
     }
 
     @discardableResult
-    public static func apply(_ payload: [UInt8], to state: inout HeadphoneState, profile: EqualizerProfile) -> Bool {
+    public static func apply(
+        _ payload: [UInt8],
+        to state: inout HeadphoneState,
+        profile: EqualizerProfile,
+        autoAmbientOn: UInt8 = 0x00
+    ) -> Bool {
         guard payload.count >= 2 else { return false }
         let command = payload[0]
         let type = payload[1]
@@ -242,7 +269,7 @@ public enum Commands {
              Code.v2PowerStatusReply, Code.v2PowerStatusNotify:
             return applyBattery(payload, type: type, to: &state)
         case Code.noiseReply, Code.noiseNotify:
-            return applyNoise(payload, type: type, to: &state)
+            return applyNoise(payload, type: type, to: &state, autoAmbientOn: autoAmbientOn)
         case Code.equalizerReply, Code.equalizerNotify:
             return applyEqualizer(payload, type: type, to: &state, profile: profile)
         case Code.audioReply, Code.audioNotify:
@@ -301,7 +328,12 @@ public enum Commands {
         }
     }
 
-    private static func applyNoise(_ payload: [UInt8], type: UInt8, to state: inout HeadphoneState) -> Bool {
+    private static func applyNoise(
+        _ payload: [UInt8],
+        type: UInt8,
+        to state: inout HeadphoneState,
+        autoAmbientOn: UInt8
+    ) -> Bool {
         if type == v1NoiseType {
             guard payload.count >= 8 else { return false }
             let effect = payload[2]
@@ -336,8 +368,8 @@ public enum Commands {
             let level = min(20, Int(payload[6]))
             let mode: NoiseMode = !effectOn ? .off : (ambient ? .ambient : .noiseCancelling)
             var auto = state.noise?.autoAmbient
-            if type == v2AutoAmbientType, payload.count >= 9 {
-                auto = payload[7] == 0x00
+            if type == v2AutoAmbientType, payload.count >= 8 {
+                auto = payload[7] == autoAmbientOn
             }
             state.noise = NoiseState(
                 mode: mode,
@@ -356,7 +388,7 @@ public enum Commands {
         to state: inout HeadphoneState,
         profile: EqualizerProfile
     ) -> Bool {
-        let expected: UInt8 = type == v1EqualizerType || type == v2EqualizerType ? type : 0xFF
+        let expected: UInt8 = type == v1EqualizerType || type == v2EqualizerType || type == 0x04 ? type : 0xFF
         guard expected != 0xFF, payload.count >= 4 else { return false }
         guard let preset = EqualizerPreset.from(wireID: payload[2]) else { return false }
         let count = Int(payload[3])

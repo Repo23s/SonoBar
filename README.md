@@ -1,6 +1,6 @@
 # SonoBar
 
-Menu-bar controls for Sony WH-1000XM4, WH-1000XM5, WH-1000XM6, and WF-1000XM5 on Apple Silicon Macs (macOS 14 and later).
+Menu-bar controls for Sony WH-1000XM4, WH-1000XM5, WH-1000XM6, WF-1000XM5, and WF-1000XM6 on Apple Silicon Macs (macOS 14 and later).
 
 SonoBar opens Sony’s Bluetooth RFCOMM control channel next to the audio link macOS already has. It does not install an audio driver, and it does not update firmware.
 
@@ -20,24 +20,24 @@ The Sony message layouts were reimplemented from published descriptions and capt
 
 ## What each model can do
 
-| | WH-1000XM4 | WH-1000XM5 | WH-1000XM6 | WF-1000XM5 |
-|---|---|---|---|---|
-| Protocol | v1 | v2 | v2 | v2 |
-| Service UUID | `96CC203E-5068-46AD-B32D-E316F5E069BA` | `956C7B26-D49A-4BA8-B03F-B17D393CB6E2` | same v2 UUID | same v2 UUID |
-| Battery | one percentage | one percentage | one percentage | left, right, and case |
-| Noise cancelling / ambient / off | yes, plus wind reduction | yes | yes | yes |
-| Ambient level and focus on voice | yes | yes | yes | yes |
-| Speak-to-chat | yes | yes | yes | yes |
-| Auto ambient | no (the phone app’s Adaptive Sound Control is not a headset command) | no | yes | no |
-| Equalizer | classic presets and 6 custom bands | classic presets and 6 custom bands | Off, Heavy, Clear, Hard, Soft, Custom, 10 bands | classic presets and 6 custom bands |
-| DSEE | yes | yes | yes | yes |
-| Auto power off | yes | yes | yes | yes |
+| | WH-1000XM4 | WH-1000XM5 | WH-1000XM6 | WF-1000XM5 | WF-1000XM6 |
+|---|---|---|---|---|---|
+| Protocol | v1 | v2 | v2 | v2 | v3 |
+| Service UUID | `96CC203E-5068-46AD-B32D-E316F5E069BA` | `956C7B26-D49A-4BA8-B03F-B17D393CB6E2` | same v2 UUID | same v2 UUID | same v2 UUID |
+| Battery | one percentage | one percentage | one percentage | left, right, and case | left, right, and case |
+| Noise cancelling / ambient / off | yes, plus wind reduction | yes | yes | yes | yes |
+| Ambient level and focus on voice | yes | yes | yes | yes | yes |
+| Speak-to-chat | yes | yes | yes | yes | yes |
+| Auto ambient | no (the phone app’s Adaptive Sound Control is not a headset command) | no | yes | no | yes |
+| Equalizer | classic presets and 6 custom bands | classic presets and 6 custom bands | Off, Heavy, Clear, Hard, Soft, Custom, 10 bands | classic presets and 6 custom bands | Off, Game, Heavy, Clear, Hard, Soft, Custom, 10 bands |
+| DSEE | yes | yes | yes | yes | yes |
+| Auto power off | yes | yes | yes | yes | yes |
 
 Every model also gets connection status, auto-connect when a paired set appears, and launch at login. Controls a model does not implement are left out of the panel.
 
 ## What was checked without headphones
 
-`swift test` covers framing, escaping, checksums, split and glued frames, a rejected checksum, command builders, and response parsers for all four models. The vectors include published bytes:
+`swift test` covers framing, escaping, checksums, split and glued frames, a rejected checksum, command builders, and response parsers for each model. The vectors include published bytes:
 
 - handshake `3e 0c 00 00 00 00 02 00 00 0e 3c`
 - ACK sequence flip

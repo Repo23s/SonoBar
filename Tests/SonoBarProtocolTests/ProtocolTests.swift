@@ -155,6 +155,25 @@ final class ProtocolTests: XCTestCase {
             Commands.equalizerSet(generation: .v2, preset: .custom, bands: [6, -6], profile: .xm6),
             [0x58, 0x00, 0xA0, 0x02, 16, 4]
         )
+        XCTAssertEqual(Commands.noiseGet(generation: .v3), [0x66, 0x19])
+        XCTAssertEqual(
+            Commands.noiseSetV3(NoiseState(mode: .ambient, ambientLevel: 12, focusOnVoice: true, autoAmbient: true)),
+            [0x68, 0x19, 0x01, 0x01, 0x01, 0x01, 12, 0x01, 0x00]
+        )
+        XCTAssertEqual(
+            Commands.equalizerSet(generation: .v3, preset: .custom, bands: [6, -6], profile: .wf1000xm6),
+            [0x58, 0x04, 0xA0, 0x02, 12, 0]
+        )
+        var wf6 = HeadphoneState()
+        XCTAssertTrue(Commands.apply(
+            [0x69, 0x19, 0x01, 0x01, 0x01, 0x00, 0x0A, 0x01, 0x00],
+            to: &wf6,
+            profile: .wf1000xm6,
+            autoAmbientOn: 0x01
+        ))
+        XCTAssertEqual(wf6.noise?.mode, .ambient)
+        XCTAssertEqual(wf6.noise?.ambientLevel, 10)
+        XCTAssertEqual(wf6.noise?.autoAmbient, true)
         XCTAssertEqual(Commands.dseeSet(generation: .v1, enabled: true), [0xE8, 0x02, 0x00, 0x01])
         XCTAssertEqual(Commands.dseeSet(generation: .v2, enabled: false), [0xE8, 0x01, 0x00])
         XCTAssertEqual(Commands.speakToChatSet(generation: .v1, enabled: true), [0xF8, 0x05, 0x00, 0x01])
@@ -173,6 +192,9 @@ final class ProtocolTests: XCTestCase {
     func testGainClampsToTheModelRange() {
         XCTAssertEqual(Commands.encodeGain(99, profile: .classic), 20)
         XCTAssertEqual(Commands.encodeGain(-99, profile: .xm6), 4)
+        XCTAssertEqual(Commands.encodeGain(6, profile: .wf1000xm6), 12)
+        XCTAssertEqual(Commands.encodeGain(-6, profile: .wf1000xm6), 0)
+        XCTAssertEqual(Commands.decodeGain(6, profile: .wf1000xm6), 0)
         XCTAssertEqual(Commands.decodeGain(10, profile: .classic), 0)
         XCTAssertEqual(Commands.decodeGain(0, profile: .xm6), -6)
     }
@@ -182,7 +204,23 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(HeadphoneModel.detect(name: "Sony WH-1000XM5"), .wh1000xm5)
         XCTAssertEqual(HeadphoneModel.detect(name: "WH1000XM6"), .wh1000xm6)
         XCTAssertEqual(HeadphoneModel.detect(name: "WF-1000XM5"), .wf1000xm5)
+        XCTAssertEqual(HeadphoneModel.detect(name: "WF-1000XM6"), .wf1000xm6)
+        XCTAssertEqual(HeadphoneModel.detect(name: "Sony WF-1000XM6"), .wf1000xm6)
+        XCTAssertEqual(
+            HeadphoneModel.detect(name: "Jordan buds", vendorID: HeadphoneModel.sonyVendorID, productID: 0x0F86),
+            .wf1000xm6
+        )
+        XCTAssertNil(HeadphoneModel.detect(name: "LE_WF-1000XM6", vendorID: HeadphoneModel.sonyVendorID, productID: 0x0F86))
         XCTAssertNil(HeadphoneModel.detect(name: "LE_WH-1000XM5"))
+        XCTAssertTrue(HeadphoneModel.isSonyVendor(0x054C))
+        XCTAssertFalse(HeadphoneModel.isSonyVendor(0x004C))
+        XCTAssertEqual(HeadphoneModel.wf1000xm6.generation, .v3)
+        XCTAssertEqual(HeadphoneModel.wf1000xm6.serviceUUID, HeadphoneModel.v2ServiceUUID)
+        XCTAssertTrue(HeadphoneModel.wf1000xm6.serviceUUIDCandidates.first == HeadphoneModel.v2ServiceUUID)
+        XCTAssertTrue(HeadphoneModel.wf1000xm6.isEarbud)
+        XCTAssertTrue(HeadphoneModel.wf1000xm6.supportsAutoAmbient)
+        XCTAssertEqual(HeadphoneModel.wf1000xm6.equalizer.bandCount, 10)
+        XCTAssertEqual(HeadphoneModel.wf1000xm6.equalizer.gainOffset, 6)
         XCTAssertNil(HeadphoneModel.detect(name: "AirPods Pro"))
         XCTAssertEqual(HeadphoneModel.wh1000xm6.detectOrder(), "WH-1000XM6")
 
@@ -240,6 +278,25 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(xm5.state.battery.single, 85)
         _ = xm5.receive(Frame.acknowledge(receivedSequence: 1).encoded())
         XCTAssertEqual(Frame.pullPayload(try XCTUnwrap(xm5.takeOutgoing())), [0x66, 0x17])
+    }
+
+    func testWF1000XM6KeepsV3AfterTheV2ShapedInit() throws {
+        let session = ControlSession(model: .wf1000xm6)
+        session.start()
+        _ = session.takeOutgoing()
+        _ = session.receive(Frame.acknowledge(receivedSequence: 0).encoded())
+        let info = Frame(
+            dataType: 0x0C,
+            sequence: 0,
+            payload: [0x01, 0x00, 0x03, 0x00, 0x20, 0x16, 0x00, 0x00]
+        ).encoded()
+        _ = session.receive(info)
+        XCTAssertEqual(session.state.generation, .v3)
+        XCTAssertEqual(Frame.pullPayload(try XCTUnwrap(session.takeOutgoing())), [0x22, 0x01])
+        _ = session.receive(Frame.acknowledge(receivedSequence: 1).encoded())
+        XCTAssertEqual(Frame.pullPayload(try XCTUnwrap(session.takeOutgoing())), [0x22, 0x02])
+        _ = session.receive(Frame.acknowledge(receivedSequence: 0).encoded())
+        XCTAssertEqual(Frame.pullPayload(try XCTUnwrap(session.takeOutgoing())), [0x66, 0x19])
     }
 
     func testEarbudPollAsksForEachBattery() throws {

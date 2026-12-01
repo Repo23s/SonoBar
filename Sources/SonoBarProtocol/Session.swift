@@ -110,12 +110,16 @@ public final class ControlSession {
     }
 
     private func accept(_ payload: [UInt8]) {
-        if let generation = Commands.generation(ofProtocolInfo: payload) {
-            state.generation = generation
-            state.generationAgreesWithModel = generation == model.generation
-            schedulePollIfNeeded(generation)
+        if let reported = Commands.generation(ofProtocolInfo: payload) {
+            // WF-1000XM6 answers the same 8-byte init as v2, then uses the v3
+            // ambient and equalizer blocks on that link.
+            let effective: ProtocolGeneration = (model.generation == .v3 && reported == .v2) ? .v3 : reported
+            state.generation = effective
+            state.generationAgreesWithModel = effective == model.generation
+            schedulePollIfNeeded(effective)
         }
-        _ = Commands.apply(payload, to: &state, profile: model.equalizer)
+        let autoOn: UInt8 = (state.generation ?? model.generation) == .v3 ? 0x01 : 0x00
+        _ = Commands.apply(payload, to: &state, profile: model.equalizer, autoAmbientOn: autoOn)
         if payload.count >= 9, payload[0] == Commands.Code.noiseReply || payload[0] == Commands.Code.noiseNotify,
            payload[1] == Commands.v2AutoAmbientType {
             autoAmbientSensitivity = payload[8]
@@ -134,7 +138,7 @@ public final class ControlSession {
         if model.supportsNoiseControl {
             queue.append(Commands.noiseGet(generation: generation))
         }
-        if model.supportsAutoAmbient {
+        if model.supportsAutoAmbient && generation != .v3 {
             queue.append(Commands.autoAmbientGet())
         }
         if model.supportsEqualizer {
@@ -160,8 +164,14 @@ public final class ControlSession {
             switch generation {
             case .v1: return Commands.noiseSetV1(requested)
             case .v2: return Commands.noiseSetV2(requested)
+            case .v3: return Commands.noiseSetV3(requested)
             }
         case .autoAmbient(let enabled):
+            if generation == .v3 {
+                var updated = noise
+                updated.autoAmbient = enabled
+                return Commands.noiseSetV3(updated)
+            }
             return Commands.autoAmbientSet(
                 noise: noise,
                 enabled: enabled,

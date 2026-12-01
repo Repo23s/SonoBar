@@ -3,15 +3,23 @@ import Foundation
 public enum ProtocolGeneration: String, Equatable, Sendable {
     case v1
     case v2
+    /// v2 framing on the v2 RFCOMM service, with the wider ambient block and
+    /// the 10-band equalizer used by WF-1000XM6.
+    case v3
 }
 
-/// The four headphones this app speaks to. Feature flags are what each model
+/// Headphones this app speaks to. Feature flags are what each model
 /// is known to implement. A flag that is off is hidden in the UI.
+/// `genericV2` and `genericV3` are the manual fallback for a Sony device
+/// whose name and product id are not in the table.
 public enum HeadphoneModel: String, CaseIterable, Identifiable, Sendable {
     case wh1000xm4 = "WH-1000XM4"
     case wh1000xm5 = "WH-1000XM5"
     case wh1000xm6 = "WH-1000XM6"
     case wf1000xm5 = "WF-1000XM5"
+    case wf1000xm6 = "WF-1000XM6"
+    case genericV2 = "Sony (protocol v2)"
+    case genericV3 = "Sony (protocol v3)"
 
     public var id: String { rawValue }
 
@@ -23,7 +31,7 @@ public enum HeadphoneModel: String, CaseIterable, Identifiable, Sendable {
         switch generation {
         case .v1:
             return Self.v1ServiceUUID
-        case .v2:
+        case .v2, .v3:
             return Self.v2ServiceUUID
         }
     }
@@ -38,17 +46,29 @@ public enum HeadphoneModel: String, CaseIterable, Identifiable, Sendable {
     public static let v1ServiceUUID = "96CC203E-5068-46AD-B32D-E316F5E069BA"
     public static let v2ServiceUUID = "956C7B26-D49A-4BA8-B03F-B17D393CB6E2"
 
+    /// USB/Device-ID vendor Sony uses on the PnP SDP record.
+    public static let sonyVendorID: UInt16 = 0x054C
+    /// WF-1000XM6 product id reported by macOS for a paired set.
+    public static let wf1000xm6ProductID: UInt16 = 0x0F86
+
     public var generation: ProtocolGeneration {
         switch self {
         case .wh1000xm4:
             return .v1
-        case .wh1000xm5, .wh1000xm6, .wf1000xm5:
+        case .wh1000xm5, .wh1000xm6, .wf1000xm5, .genericV2:
             return .v2
+        case .wf1000xm6, .genericV3:
+            return .v3
         }
     }
 
     public var isEarbud: Bool {
-        self == .wf1000xm5
+        switch self {
+        case .wf1000xm5, .wf1000xm6, .genericV3:
+            return true
+        case .wh1000xm4, .wh1000xm5, .wh1000xm6, .genericV2:
+            return false
+        }
     }
 
     public var showsSingleBattery: Bool { !isEarbud }
@@ -65,7 +85,14 @@ public enum HeadphoneModel: String, CaseIterable, Identifiable, Sendable {
     /// Headset-side auto ambient (noise-adaptive) rides the wider NC block
     /// the WH-1000XM6 notifies. The phone-side Adaptive Sound Control feature
     /// in Sony's app is not a headset command, so it is not offered elsewhere.
-    public var supportsAutoAmbient: Bool { self == .wh1000xm6 }
+    public var supportsAutoAmbient: Bool {
+        switch self {
+        case .wh1000xm6, .wf1000xm6, .genericV3:
+            return true
+        case .wh1000xm4, .wh1000xm5, .wf1000xm5, .genericV2:
+            return false
+        }
+    }
     public var supportsEqualizer: Bool { true }
     public var supportsDSEE: Bool { true }
     public var supportsAutoPowerOff: Bool { true }
@@ -74,7 +101,9 @@ public enum HeadphoneModel: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .wh1000xm6:
             return .xm6
-        case .wh1000xm4, .wh1000xm5, .wf1000xm5:
+        case .wf1000xm6, .genericV3:
+            return .wf1000xm6
+        case .wh1000xm4, .wh1000xm5, .wf1000xm5, .genericV2:
             return .classic
         }
     }
@@ -87,12 +116,19 @@ public enum HeadphoneModel: String, CaseIterable, Identifiable, Sendable {
     /// named `LE_WH-1000XM5` are ignored: that address does not serve the
     /// RFCOMM control channel.
     public static func detect(name: String) -> HeadphoneModel? {
-        let lowered = name.lowercased()
-        if lowered.hasPrefix("le_") || lowered.hasPrefix("le-") {
-            return nil
+        detect(name: name, vendorID: 0, productID: 0)
+    }
+
+    /// Name match, with the WF-1000XM6 product id as a second key. BLE
+    /// duplicates (`LE_…`) are ignored: that address does not serve RFCOMM.
+    public static func detect(name: String, vendorID: UInt16, productID: UInt16) -> HeadphoneModel? {
+        if isLowEnergyName(name) { return nil }
+        if vendorID == sonyVendorID && productID == wf1000xm6ProductID {
+            return .wf1000xm6
         }
-        let compact = lowered.filter { $0.isLetter || $0.isNumber }
+        let compact = name.lowercased().filter { $0.isLetter || $0.isNumber }
         let table: [(String, HeadphoneModel)] = [
+            ("wf1000xm6", .wf1000xm6),
             ("wf1000xm5", .wf1000xm5),
             ("wh1000xm6", .wh1000xm6),
             ("wh1000xm5", .wh1000xm5),
@@ -103,11 +139,23 @@ public enum HeadphoneModel: String, CaseIterable, Identifiable, Sendable {
         }
         return nil
     }
+
+    public static func isLowEnergyName(_ name: String) -> Bool {
+        let lowered = name.lowercased()
+        return lowered.hasPrefix("le_") || lowered.hasPrefix("le-")
+    }
+
+    /// A paired device Sony identifies by vendor id, even when the name is not
+    /// one of the models above. The caller offers protocol v2 and v3.
+    public static func isSonyVendor(_ vendorID: UInt16) -> Bool {
+        vendorID == sonyVendorID
+    }
 }
 
 public enum EqualizerProfile: Equatable, Sendable {
     case classic
     case xm6
+    case wf1000xm6
 
     public var presets: [EqualizerPreset] {
         switch self {
@@ -118,13 +166,24 @@ public enum EqualizerProfile: Equatable, Sendable {
             ]
         case .xm6:
             return [.off, .heavy, .clear, .hard, .soft, .custom]
+        case .wf1000xm6:
+            return [.off, .game, .heavy, .clear, .hard, .soft, .custom]
         }
     }
 
     public var bandCount: Int {
         switch self {
         case .classic: return 6
-        case .xm6: return 10
+        case .xm6, .wf1000xm6: return 10
+        }
+    }
+
+    /// Added to a signed gain before it is written. WF-1000XM6 stores the
+    /// ten bands with a +6 bias. The other profiles use +10.
+    public var gainOffset: Int {
+        switch self {
+        case .classic, .xm6: return 10
+        case .wf1000xm6: return 6
         }
     }
 
@@ -133,7 +192,7 @@ public enum EqualizerProfile: Equatable, Sendable {
     public var gainRange: ClosedRange<Int> {
         switch self {
         case .classic: return -10...10
-        case .xm6: return -6...6
+        case .xm6, .wf1000xm6: return -6...6
         }
     }
 
@@ -141,7 +200,7 @@ public enum EqualizerProfile: Equatable, Sendable {
         switch self {
         case .classic:
             return ["Clear bass", "400 Hz", "1 kHz", "2.5 kHz", "6.3 kHz", "16 kHz"]
-        case .xm6:
+        case .xm6, .wf1000xm6:
             return (1...10).map { "Band \($0)" }
         }
     }
@@ -157,6 +216,7 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
     case treble
     case bass
     case speech
+    case game
     case heavy
     case clear
     case hard
@@ -176,6 +236,7 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         case .treble: return "Treble boost"
         case .bass: return "Bass boost"
         case .speech: return "Speech"
+        case .game: return "Game"
         case .heavy: return "Heavy"
         case .clear: return "Clear"
         case .hard: return "Hard"
@@ -198,6 +259,7 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         case .treble: return 0x15
         case .bass: return 0x16
         case .speech: return 0x17
+        case .game: return 0x20
         case .heavy: return 0x30
         case .clear: return 0x31
         case .hard: return 0x32

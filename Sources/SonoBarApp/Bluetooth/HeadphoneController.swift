@@ -3,6 +3,9 @@ import CoreBluetooth
 import Foundation
 import IOBluetooth
 import Observation
+import os
+
+private let connectLog = Logger(subsystem: "com.repo23s.sonobar", category: "connect")
 
 /// Menu-bar model and the RFCOMM control link.
 ///
@@ -27,6 +30,8 @@ final class HeadphoneController: NSObject {
     var demo = false
 
     var onAutoConnected: (() -> Void)?
+    var statusLine = "Not connected"
+    var candidates: [SonyCandidate] = []
 
     @ObservationIgnored private var session: ControlSession?
     @ObservationIgnored private var rfcommChannel: IOBluetoothRFCOMMChannel?
@@ -55,16 +60,38 @@ final class HeadphoneController: NSObject {
     }
 
     func connectToPaired() {
-        guard !demo else { return }
-        guard bluetoothReady else {
-            connectionError = "Bluetooth isn’t ready yet. Allow SonoBar under System Settings → Privacy & Security → Bluetooth."
+        guard !demo else {
+            report("Demo mode does not open a headset.", error: true)
             return
         }
-        guard let match = preferredDevice() else {
-            connectionError = "Pair the headphones in System Settings → Bluetooth first. SonoBar uses the audio connection macOS already has."
+        switch central?.state {
+        case .unauthorized:
+            report("Bluetooth permission denied. Allow SonoBar under System Settings → Privacy & Security → Bluetooth.", error: true)
+            return
+        case .poweredOff:
+            report("Bluetooth is off.", error: true)
+            return
+        case .poweredOn:
+            break
+        default:
+            report("Bluetooth isn’t ready yet. Allow SonoBar under System Settings → Privacy & Security → Bluetooth.", error: true)
             return
         }
-        connect(device: match.0, model: match.1, silent: false)
+        report("Looking for a paired Sony headset…", error: false)
+        isConnecting = true
+        Thread.detachNewThread { [weak self] in
+            let found = Self.inventory()
+            Task { @MainActor in
+                self?.finishInventory(found)
+            }
+        }
+    }
+
+    func connectGeneric(_ candidate: SonyCandidate, generation: ProtocolGeneration) {
+        let model: HeadphoneModel = generation == .v3 ? .genericV3 : .genericV2
+        candidates = []
+        report("Connecting to \(candidate.name) with protocol \(generation.rawValue)…", error: false)
+        connect(device: candidate.device, model: model, silent: false)
     }
 
     func disconnect() {
@@ -81,7 +108,8 @@ final class HeadphoneController: NSObject {
         deviceName = nil
         status = HeadphoneState()
         page = .quick
-        log("disconnected")
+        candidates = []
+        report("Disconnected.", error: false)
     }
 
     func pollAutoConnect() {
@@ -131,6 +159,13 @@ final class HeadphoneController: NSObject {
             push([0xE7, 0x02, 0x00, 0x01], to: session)
             push([0xF7, 0x05, 0x00, 0x00], to: session)
             push([0xF7, 0x04, 0x01, 0x11, 0x00], to: session)
+        } else if model.generation == .v3 {
+            push([0x69, 0x19, 0x01, 0x01, 0x00, 0x00, 0x14, 0x00, 0x00], to: session)
+            let preset: UInt8 = 0x30
+            push([0x57, 0x00, preset, 0x00], to: session)
+            push([0xE7, 0x01, 0x01], to: session)
+            push([0xF7, 0x0C, 0x01, 0x01], to: session)
+            push([0x27, 0x05, 0x11, 0x00], to: session)
         } else {
             push([0x67, 0x17, 0x01, 0x01, 0x00, 0x00, 0x14], to: session)
             if model.supportsAutoAmbient {
@@ -212,7 +247,14 @@ final class HeadphoneController: NSObject {
     }
 
     private func connect(device: IOBluetoothDevice, model: HeadphoneModel, silent: Bool) {
-        guard !isConnecting, !isConnected else { return }
+        if isConnected {
+            if !silent { report("Already connected to \(deviceName ?? model.displayName).", error: false) }
+            return
+        }
+        if isConnecting {
+            if !silent { report("Already connecting to \(deviceName ?? model.displayName).", error: false) }
+            return
+        }
         isConnecting = true
         silentConnect = silent
         if !silent { connectionError = nil }
@@ -221,13 +263,14 @@ final class HeadphoneController: NSObject {
         connectGeneration &+= 1
         let generation = connectGeneration
         let uuids = model.serviceUUIDCandidates
-        log("connecting to \(deviceName ?? model.displayName) via \(model.serviceUUID)")
+        report("Connecting to \(deviceName ?? model.displayName)…", error: false)
+        log("connecting to \(deviceName ?? model.displayName) via \(model.serviceUUID) protocol \(model.generation.rawValue)")
         Thread.detachNewThread { [weak self] in
             let resolved = Self.resolveChannel(device: device, uuidStrings: uuids)
             Task { @MainActor in
                 guard let self, self.connectGeneration == generation else { return }
                 guard let channelID = resolved else {
-                    self.failConnect("Couldn’t find the Sony control channel. The headphones need to be paired and connected for audio.")
+                    self.failConnect("RFCOMM channel not found. The headphones need to be paired and connected for audio.")
                     return
                 }
                 self.openChannel(device: device, channelID: channelID, generation: generation)
@@ -251,7 +294,7 @@ final class HeadphoneController: NSObject {
                 }
             }
             guard self.connectGeneration == generation, self.isConnecting else { return }
-            self.failConnect("The control channel did not open. Audio can still play; try again in a few seconds.")
+            self.failConnect("RFCOMM channel not found. The control channel did not open. Audio can still play; try again in a few seconds.")
         }
     }
 
@@ -262,6 +305,7 @@ final class HeadphoneController: NSObject {
         connectionError = nil
         resendCount = 0
         let active = model ?? .wh1000xm5
+        statusLine = "Connected to \(deviceName ?? active.displayName)."
         let session = ControlSession(model: active)
         self.session = session
         session.start()
@@ -279,8 +323,48 @@ final class HeadphoneController: NSObject {
         rfcommChannel = nil
         let silent = silentConnect
         silentConnect = false
-        if !silent { connectionError = message }
+        if silent {
+            log(message)
+        } else {
+            report(message, error: true)
+        }
+    }
+
+    private func report(_ message: String, error: Bool) {
+        statusLine = message
+        connectionError = error ? message : nil
         log(message)
+    }
+
+    private func finishInventory(_ found: [PairedSnapshot]) {
+        isConnecting = false
+        let summary = found.map { item in
+            let model = item.model?.rawValue ?? "none"
+            return "\(item.name) vendor=\(String(format: "%04X", item.vendorID)) pid=\(String(format: "%04X", item.productID)) audio=\(item.audioConnected) model=\(model)"
+        }.joined(separator: "; ")
+        log("paired scan: \(found.count) device(s). \(summary)")
+        let known = found.filter { $0.model != nil }
+        if let match = known.first(where: \.audioConnected) ?? known.first, let model = match.model {
+            candidates = []
+            connect(device: match.device, model: model, silent: false)
+            return
+        }
+        let sony = found.filter { HeadphoneModel.isSonyVendor($0.vendorID) }
+        candidates = sony.map { item in
+            SonyCandidate(
+                id: item.address,
+                name: item.name.isEmpty ? "Sony headset" : item.name,
+                productID: item.productID,
+                device: item.device
+            )
+        }
+        if found.isEmpty {
+            report("Pair the headphones in System Settings → Bluetooth first. SonoBar uses the audio connection macOS already has.", error: true)
+        } else if sony.isEmpty {
+            report("Unsupported model. No paired Sony headset was found.", error: true)
+        } else {
+            report("Unsupported model. Try generic protocol v2 or v3.", error: true)
+        }
     }
 
     private func flush() {
@@ -327,9 +411,48 @@ final class HeadphoneController: NSObject {
     }
 
     private func log(_ line: String) {
+        connectLog.info("\(line, privacy: .public)")
         let stamp = ISO8601DateFormatter().string(from: Date())
         logLines.append("\(stamp)  \(line)")
         if logLines.count > 80 { logLines.removeFirst(logLines.count - 80) }
+    }
+
+    /// Runs off the main thread. PnP ids often stay zero until an SDP query.
+    private nonisolated static func inventory() -> [PairedSnapshot] {
+        guard let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] else {
+            return []
+        }
+        var snapshots: [PairedSnapshot] = []
+        for device in paired {
+            let name = device.name ?? ""
+            if HeadphoneModel.isLowEnergyName(name) { continue }
+            var vendor = pnp(device, key: "PnPVendorID")
+            var product = pnp(device, key: "PnPProductID")
+            if HeadphoneModel.detect(name: name) == nil && vendor == 0 {
+                _ = device.performSDPQuery(nil)
+                for _ in 0..<10 {
+                    vendor = pnp(device, key: "PnPVendorID")
+                    product = pnp(device, key: "PnPProductID")
+                    if vendor != 0 { break }
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
+            let model = HeadphoneModel.detect(name: name, vendorID: vendor, productID: product)
+            snapshots.append(PairedSnapshot(
+                device: device,
+                name: name,
+                address: (device.value(forKey: "addressString") as? String) ?? name,
+                vendorID: vendor,
+                productID: product,
+                audioConnected: device.isConnected(),
+                model: model
+            ))
+        }
+        return snapshots
+    }
+
+    private nonisolated static func pnp(_ device: IOBluetoothDevice, key: String) -> UInt16 {
+        (device.value(forKey: key) as? NSNumber)?.uint16Value ?? 0
     }
 
     /// Runs off the main thread. `openConnection` can block, and the service
@@ -410,10 +533,10 @@ extension HeadphoneController: CBCentralManagerDelegate {
                 self.pollAutoConnect()
             case .unauthorized:
                 self.bluetoothReady = false
-                self.connectionError = "Bluetooth permission denied. Allow SonoBar under System Settings → Privacy & Security → Bluetooth."
+                self.report("Bluetooth permission denied. Allow SonoBar under System Settings → Privacy & Security → Bluetooth.", error: true)
             case .poweredOff:
                 self.bluetoothReady = false
-                self.connectionError = "Bluetooth is off."
+                self.report("Bluetooth is off.", error: true)
             default:
                 self.bluetoothReady = false
             }
@@ -464,6 +587,23 @@ extension HeadphoneController: IOBluetoothRFCOMMChannelDelegate {
             self.log("control channel closed")
         }
     }
+}
+
+struct SonyCandidate: Identifiable {
+    let id: String
+    let name: String
+    let productID: UInt16
+    let device: IOBluetoothDevice
+}
+
+struct PairedSnapshot {
+    let device: IOBluetoothDevice
+    let name: String
+    let address: String
+    let vendorID: UInt16
+    let productID: UInt16
+    let audioConnected: Bool
+    let model: HeadphoneModel?
 }
 
 enum PanelPage: String, Equatable {

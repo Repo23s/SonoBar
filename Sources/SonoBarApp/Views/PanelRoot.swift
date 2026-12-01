@@ -39,6 +39,10 @@ struct PanelRoot: View {
         .onAppear(perform: relayout)
         .onChange(of: headphones.page) { _, _ in relayout() }
         .onChange(of: headphones.isConnected) { _, _ in relayout() }
+        .onChange(of: headphones.isConnecting) { _, _ in relayout() }
+        .onChange(of: headphones.statusLine) { _, _ in relayout() }
+        .onChange(of: headphones.connectionError) { _, _ in relayout() }
+        .onChange(of: headphones.candidates.count) { _, _ in relayout() }
     }
 }
 
@@ -48,10 +52,11 @@ private struct QuickPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            if let error = headphones.connectionError, !headphones.isConnected {
-                Text(error)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+            if !headphones.isConnected || headphones.connectionError != nil {
+                Text(headphones.statusLine)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(headphones.connectionError == nil ? Color.secondary : Color.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 8)
             }
@@ -148,6 +153,26 @@ private struct QuickPanel: View {
             ))
             .font(.system(size: 12))
             .toggleStyle(.switch)
+            if !headphones.candidates.isEmpty {
+                ForEach(headphones.candidates) { candidate in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(candidate.name)
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(String(format: "Sony PID %04X", candidate.productID))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Button("Try generic protocol v2") {
+                            headphones.connectGeneric(candidate, generation: .v2)
+                        }
+                        .buttonStyle(.bordered)
+                        Button("Try generic protocol v3") {
+                            headphones.connectGeneric(candidate, generation: .v3)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.top, 6)
+                }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
